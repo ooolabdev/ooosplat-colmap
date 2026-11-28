@@ -25,7 +25,7 @@ jobs:
         run: |
           python3 - <<'PY'
           import json, os
-          platforms = {'windows': 'windows-2022', 'linux': 'ubuntu-22.04', 'macos': 'macos-14'}
+          platforms = {'windows': 'windows-2022', 'linux': 'ubuntu-22.04', 'macos': 'macos-15'}
           selection = os.environ['PLATFORM']
           assert selection == 'all' or selection in platforms
           rows = [{'platform': p, 'runner': r} for p,r in platforms.items() if selection in ('all',p)]
@@ -73,7 +73,6 @@ jobs:
         id: preflight
         run: python scripts/runtime/runtime.py preflight --platform "$PLATFORM"
       - name: Restore compatible vcpkg binaries
-        if: matrix.platform != 'macos'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.prepare.outputs.root }}/vcpkg-cache
@@ -111,7 +110,7 @@ jobs:
         if: always() && steps.preflight.outcome == 'success'
         run: python scripts/runtime/runtime.py stats --platform "$PLATFORM"
       - name: Save successful dependency cache entries, including after failure
-        if: always() && steps.preflight.outcome == 'success' && matrix.platform != 'macos'
+        if: always() && steps.preflight.outcome == 'success'
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -135,5 +134,7 @@ jobs:
             ${{ steps.prepare.outputs.root }}/b/CMakeCache.txt
             ${{ steps.prepare.outputs.root }}/b/compile_commands.json
             ${{ steps.prepare.outputs.root }}/b/CMakeFiles/CMakeConfigureLog.yaml
+            ${{ steps.prepare.outputs.root }}/verify-stage/**/focal-validation.json
+            ${{ steps.prepare.outputs.root }}/verify-archive/**/focal-validation.json
           retention-days: 30
           if-no-files-found: warn

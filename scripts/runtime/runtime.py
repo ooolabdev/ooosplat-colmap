@@ -32,6 +32,33 @@ from common import (
     sha256,
     write_json,
 )
+from macos_dependencies import (
+    build_libomp,
+    check_macos_link_commands,
+    macos_triplet,
+    manifest_for_macos,
+)
+from oiio_patch import (
+    check_configuration as check_oiio_configuration,
+)
+from oiio_patch import (
+    check_link_commands as check_oiio_link_commands,
+)
+from oiio_patch import (
+    check_provenance as check_oiio_provenance,
+)
+from oiio_patch import (
+    installed_port as installed_oiio_port,
+)
+from oiio_patch import (
+    patch_file as oiio_patch_file,
+)
+from oiio_patch import (
+    patch_identity as oiio_patch_identity,
+)
+from oiio_patch import (
+    prepare_vcpkg_overlay,
+)
 
 
 def emit(file, key, value):
@@ -137,7 +164,7 @@ class Build:
         self.triplet = {
             "windows": "x64-windows-release",
             "linux": "x64-linux",
-            "macos": None,
+            "macos": "arm64-osx",
         }[platform]
         self.state_file = self.root / "state.json"
         self.state = (
@@ -183,7 +210,9 @@ class Build:
                 self.root / "compiler-identity.json"
             )
         if self.platform == "macos":
-            self.env["MACOSX_DEPLOYMENT_TARGET"] = "14.0"
+            self.env["MACOSX_DEPLOYMENT_TARGET"] = LOCK["macosDependencies"][
+                "deploymentTarget"
+            ]
 
     @property
     def nvcc(self):
@@ -641,7 +670,11 @@ class Build:
         dependency_recipe = {
             "defaultFeatures": False,
             "features": ["cuda"] if self.platform != "macos" else [],
-            "forceLockedCMakeAndNinja": self.platform != "macos",
+            "forceLockedCMakeAndNinja": True,
+            "openImageIOPatch": oiio_patch_identity(self.platform),
+            "macosDependencies": LOCK["macosDependencies"]
+            if self.platform == "macos"
+            else None,
             "windowsSdk": (
                 identity["sdk"] if self.platform == "windows" else None
             ),
@@ -656,6 +689,13 @@ class Build:
                 else None
             ),
         }
+        patch = oiio_patch_file(self.platform)
+        files[patch.relative_to(HERE).as_posix()] = sha256(patch)
+        files["scripts/runtime/oiio_patch.py"] = sha256(HERE / "oiio_patch.py")
+        if self.platform == "macos":
+            files["scripts/runtime/macos_dependencies.py"] = sha256(
+                HERE / "macos_dependencies.py"
+            )
         files["scripts/runtime/generated-dependency-recipe"] = digest(
             dependency_recipe
         )
@@ -675,6 +715,11 @@ class Build:
             self.state.get("preflightPassed"),
             "Preflight must pass before dependencies",
         )
+        require(
+            self.state["dependencyRecipe"]["openImageIOPatch"]
+            == oiio_patch_identity(self.platform),
+            "OpenImageIO patch changed after preflight",
+        )
         memory = available_memory()
         jobs = max(1, min(2, os.cpu_count() or 1, int(memory / (3 * 1024**3))))
         self.env["VCPKG_MAX_CONCURRENCY"] = str(jobs)
@@ -684,27 +729,36 @@ class Build:
             "availableMemory": memory,
             "jobs": jobs,
         }
+        manifest_root = self.source
         if self.platform == "macos":
-            formulas = [
-                "boost",
-                "eigen",
-                "openimageio",
-                "metis",
-                "glog",
-                "sqlite",
-                "suite-sparse",
-                "ceres-solver",
-                "glew",
-                "libomp",
-            ]
-            self.execute(["brew", "install", *formulas], "dependencies")
+            # GitHub retired the Sonoma runner. Keep a 14.0 deployment
+            # target by building runtime dependencies from source on Sequoia.
+            # Homebrew remains the provider of build-time command-line tools.
+            self.execute(
+                [
+                    "brew",
+                    "install",
+                    "pkgconf",
+                    "autoconf",
+                    "automake",
+                    "libtool",
+                ],
+                "dependencies",
+            )
             data = json.loads(
                 self.execute(
                     ["brew", "info", "--json=v2", "--installed"],
                     "brew-inventory",
                 )
             )
-            self.state["dependencyInventory"] = data
+            self.state["homebrewBuildTools"] = {
+                f["name"]: {
+                    "versions": sorted(x["version"] for x in f["installed"]),
+                    "recipe": f.get("ruby_source_checksum"),
+                }
+                for f in data["formulae"]
+                if f["name"] in ("pkgconf", "autoconf", "automake", "libtool")
+            }
             self.state["homebrewVersion"] = self.execute(
                 ["brew", "--version"], "brew-inventory"
             ).strip()
@@ -718,92 +772,96 @@ class Build:
             self.state["brewPrefix"] = self.execute(
                 ["brew", "--prefix"], "brew-inventory"
             ).strip()
+            manifest_root = manifest_for_macos(
+                self.source, self.root / "manifest"
+            )
+            build_libomp(self, jobs)
+        vcpkg = self.root / "v"
+        self.env["VCPKG_FORCE_SYSTEM_BINARIES"] = "1"
+        checkout(
+            "https://github.com/microsoft/vcpkg.git", LOCK["vcpkgCommit"], vcpkg
+        )
+        self.execute_with_retry(
+            [str(vcpkg / "bootstrap-vcpkg.bat"), "-disableMetrics"]
+            if self.platform == "windows"
+            else ["sh", vcpkg / "bootstrap-vcpkg.sh", "-disableMetrics"],
+            "dependencies",
+        )
+        overlays = prepare_vcpkg_overlay(vcpkg, self.root / "ports")
+        triplets = self.root / "triplets"
+        triplets.mkdir()
+        original = next(vcpkg.glob("triplets/**/" + self.triplet + ".cmake"))
+        content = original.read_text()
+        if self.platform == "windows":
+            sdk = self.state["toolchain"]["sdk"]
+            version, visual_studio = windows_vcpkg_toolset(sdk)
+            content += f'\nset(VCPKG_PLATFORM_TOOLSET v143)\nset(VCPKG_PLATFORM_TOOLSET_VERSION "{version}")\n'
+            content += f'set(VCPKG_VISUAL_STUDIO_PATH "{visual_studio}")\n'
+        elif self.platform == "linux":
+            chain = triplets / "host.cmake"
+            chain.write_text(linux_chainload_toolchain(vcpkg))
+            content += (
+                f'\nset(VCPKG_CHAINLOAD_TOOLCHAIN_FILE "{chain.as_posix()}")\n'
+            )
         else:
-            vcpkg = self.root / "v"
-            self.env["VCPKG_FORCE_SYSTEM_BINARIES"] = "1"
-            checkout(
-                "https://github.com/microsoft/vcpkg.git",
-                LOCK["vcpkgCommit"],
-                vcpkg,
-            )
-            self.execute_with_retry(
-                [str(vcpkg / "bootstrap-vcpkg.bat"), "-disableMetrics"]
-                if self.platform == "windows"
-                else ["sh", vcpkg / "bootstrap-vcpkg.sh", "-disableMetrics"],
-                "dependencies",
-            )
-            triplets = self.root / "triplets"
-            triplets.mkdir()
-            original = next(
-                vcpkg.glob("triplets/**/" + self.triplet + ".cmake")
-            )
-            content = original.read_text()
-            if self.platform == "windows":
-                sdk = self.state["toolchain"]["sdk"]
-                version, visual_studio = windows_vcpkg_toolset(sdk)
-                content += f'\nset(VCPKG_PLATFORM_TOOLSET v143)\nset(VCPKG_PLATFORM_TOOLSET_VERSION "{version}")\n'
-                content += f'set(VCPKG_VISUAL_STUDIO_PATH "{visual_studio}")\n'
-            else:
-                chain = triplets / "host.cmake"
-                chain.write_text(linux_chainload_toolchain(vcpkg))
-                content += f'\nset(VCPKG_CHAINLOAD_TOOLCHAIN_FILE "{chain.as_posix()}")\n'
+            content = macos_triplet(content)
+        if self.platform != "macos":
             content += (
                 "\nset(VCPKG_ENV_PASSTHROUGH CUDA_PATH CUDACXX CUDAHOSTCXX)\n"
             )
-            (triplets / (self.triplet + ".cmake")).write_text(content)
-            self.env["VCPKG_BINARY_SOURCES"] = (
-                f"clear;files,{self.root / 'vcpkg-cache'},readwrite"
-            )
-            executable = vcpkg / (
-                "vcpkg.exe" if self.platform == "windows" else "vcpkg"
-            )
-            self.execute(
-                [
-                    executable,
-                    "install",
-                    "--triplet=" + self.triplet,
-                    "--x-manifest-root=" + str(self.source),
-                    "--x-install-root=" + str(self.root / "i"),
-                    "--overlay-triplets=" + str(triplets),
-                    "--x-no-default-features",
-                    "--x-feature=cuda",
-                ],
-                "dependencies",
-            )
-            bundled_build_tools = [
-                path
-                for path in (vcpkg / "downloads/tools").rglob("*")
-                if path.is_file()
-                and path.name.lower()
-                in ("cmake", "cmake.exe", "ninja", "ninja.exe")
-            ]
-            require(
-                not bundled_build_tools,
-                "vcpkg bypassed the locked CMake or Ninja: "
-                + ", ".join(map(str, bundled_build_tools)),
-            )
-            status = (self.root / "i/vcpkg/status").read_text()
-            require(
-                not re.search(
-                    r"Package: ceres\n(?:(?!\n\n).)*Feature: (cuda|cudss)",
-                    status,
-                    re.S,
-                ),
-                "Ceres must provide CPU BA without GPU dependencies",
-            )
-            self.state["dependencyInventory"] = status
-            self.state["vcpkgCommit"] = git(vcpkg, "rev-parse", "HEAD")
-        inventory = self.state["dependencyInventory"]
-        if self.platform == "macos":
-            inventory = {
-                f["name"]: {
-                    "versions": sorted(x["version"] for x in f["installed"]),
-                    "recipe": f.get("ruby_source_checksum"),
-                    "stable": f["urls"].get("stable"),
-                    "tapCommit": f.get("tap_git_head"),
-                }
-                for f in inventory["formulae"]
-            }
+        (triplets / (self.triplet + ".cmake")).write_text(content)
+        self.env["VCPKG_BINARY_SOURCES"] = (
+            f"clear;files,{self.root / 'vcpkg-cache'},readwrite"
+        )
+        executable = vcpkg / (
+            "vcpkg.exe" if self.platform == "windows" else "vcpkg"
+        )
+        self.execute(
+            [
+                executable,
+                "install",
+                "--triplet=" + self.triplet,
+                "--x-manifest-root=" + str(manifest_root),
+                "--x-install-root=" + str(self.root / "i"),
+                "--overlay-triplets=" + str(triplets),
+                "--overlay-ports=" + str(overlays),
+                "--x-no-default-features",
+                *(["--x-feature=cuda"] if self.platform != "macos" else []),
+            ],
+            "dependencies",
+        )
+        bundled_build_tools = [
+            path
+            for path in (vcpkg / "downloads/tools").rglob("*")
+            if path.is_file()
+            and path.name.lower()
+            in ("cmake", "cmake.exe", "ninja", "ninja.exe")
+        ]
+        require(
+            not bundled_build_tools,
+            "vcpkg bypassed the locked CMake or Ninja: "
+            + ", ".join(map(str, bundled_build_tools)),
+        )
+        status = (self.root / "i/vcpkg/status").read_text()
+        require(
+            not re.search(
+                r"Package: ceres\n(?:(?!\n\n).)*Feature: (cuda|cudss)",
+                status,
+                re.S,
+            ),
+            "Ceres must provide CPU BA without GPU dependencies",
+        )
+        self.state["dependencyInventory"] = status
+        self.state["vcpkgCommit"] = git(vcpkg, "rev-parse", "HEAD")
+        self.state["openImageIOInstalledPort"] = installed_oiio_port(
+            status, self.triplet
+        )
+        self.state["openImageIOPatch"] = oiio_patch_identity(self.platform)
+        inventory = {
+            "vcpkg": status,
+            "libomp": self.state.get("libomp"),
+            "homebrewBuildTools": self.state.get("homebrewBuildTools"),
+        }
         self.state["compilerCacheFamily"] = (
             self.state["cacheFamily"] + "-" + digest(inventory)[:16]
         )
@@ -834,6 +892,15 @@ class Build:
             "-DCOLMAP_HASH_MAP_BACKEND=STD",
             "-DCCACHE_ENABLED=ON",
             "-DHIP_ENABLED=OFF",
+            "-DCMAKE_TOOLCHAIN_FILE="
+            + str(self.root / "v/scripts/buildsystems/vcpkg.cmake"),
+            "-DVCPKG_TARGET_TRIPLET=" + self.triplet,
+            "-DVCPKG_MANIFEST_INSTALL=OFF",
+            "-DVCPKG_INSTALLED_DIR=" + str(self.root / "i"),
+            "-DVCPKG_OVERLAY_TRIPLETS=" + str(self.root / "triplets"),
+            "-DVCPKG_OVERLAY_PORTS=" + str(self.root / "ports"),
+            "-DOpenImageIO_DIR:PATH="
+            + str(self.root / "i" / self.triplet / "share/openimageio"),
             *[f"-D{name}=OFF" for name in LOCK["disabledFeatures"]],
         ]
         if self.platform == "windows":
@@ -855,15 +922,15 @@ class Build:
                 "sha256": sha256(manifest),
             }
         if self.platform == "macos":
-            omp = self.execute(
-                ["brew", "--prefix", "libomp"], "configure"
-            ).strip()
+            omp = str(self.root / "omp")
             flags += [
                 "-DCUDA_ENABLED=OFF",
                 "-DCASPAR_ENABLED=OFF",
                 "-DCMAKE_OSX_ARCHITECTURES=arm64",
-                "-DCMAKE_OSX_DEPLOYMENT_TARGET=14.0",
-                "-DCMAKE_PREFIX_PATH=" + self.state["brewPrefix"],
+                "-DCMAKE_OSX_DEPLOYMENT_TARGET="
+                + LOCK["macosDependencies"]["deploymentTarget"],
+                "-DCMAKE_IGNORE_PREFIX_PATH=" + self.state["brewPrefix"],
+                "-DVCPKG_MANIFEST_DIR=" + str(self.root / "manifest"),
                 "-DOpenMP_ROOT=" + omp,
                 "-DOpenMP_C_FLAGS=-Xpreprocessor -fopenmp",
                 "-DOpenMP_CXX_FLAGS=-Xpreprocessor -fopenmp",
@@ -881,12 +948,6 @@ class Build:
                 "-DCUDAToolkit_ROOT:PATH=" + str(self.root / "cuda"),
                 "-DCMAKE_CUDA_ARCHITECTURES:STRING="
                 + ";".join(map(str, LOCK["architectures"])),
-                "-DCMAKE_TOOLCHAIN_FILE="
-                + str(self.root / "v/scripts/buildsystems/vcpkg.cmake"),
-                "-DVCPKG_TARGET_TRIPLET=" + self.triplet,
-                "-DVCPKG_MANIFEST_INSTALL=OFF",
-                "-DVCPKG_INSTALLED_DIR=" + str(self.root / "i"),
-                "-DVCPKG_OVERLAY_TRIPLETS=" + str(self.root / "triplets"),
             ]
             flags += (
                 ["-DCMAKE_CUDA_FLAGS:STRING=-Xcompiler=/Zc:preprocessor"]
@@ -917,6 +978,18 @@ class Build:
         )
         compiler = files[0].read_text() if files else ""
         parsed = check_cmake(cache, compiler, self.platform, self.nvcc)
+        check_oiio_provenance(self.state, self.platform)
+        oiio_prefix = self.root / "i" / self.triplet
+        check_oiio_configuration(
+            parsed, oiio_prefix / "share/openimageio", self.platform
+        )
+        if self.platform == "macos":
+            require(
+                parsed.get("CMAKE_OSX_ARCHITECTURES") == "arm64"
+                and parsed.get("CMAKE_OSX_DEPLOYMENT_TARGET")
+                == LOCK["macosDependencies"]["deploymentTarget"],
+                "Wrong macOS deployment target",
+            )
         cpp_info = list(
             (self.build / "CMakeFiles").glob("*/CMakeCXXCompiler.cmake")
         )
@@ -1009,12 +1082,20 @@ class Build:
             k: parsed[k]
             for k in parsed
             if k in LOCK["disabledFeatures"]
-            or k.startswith(("CMAKE_CUDA", "CASPAR_", "CUDA_ENABLED"))
+            or k.startswith(
+                ("CMAKE_CUDA", "CASPAR_", "CUDA_ENABLED", "CMAKE_OSX_")
+            )
+            or k == "OpenImageIO_DIR"
         }
-        self.execute(
+        link_commands = self.execute(
             [self.tool("ninja"), "-C", self.build, "-t", "commands"],
             "actual-commands",
         )
+        self.state["openImageIOLinkLibraries"] = check_oiio_link_commands(
+            link_commands, oiio_prefix, self.platform
+        )
+        if self.platform == "macos":
+            check_macos_link_commands(link_commands, self.state["brewPrefix"])
 
     def compile(self):
         require(

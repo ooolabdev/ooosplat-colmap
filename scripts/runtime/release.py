@@ -22,6 +22,9 @@ from common import (
     sha256,
     write_json,
 )
+from focal_smoke import CHECK as FOCAL_CHECK
+from focal_smoke import check_report as check_focal_report
+from oiio_patch import check_provenance as check_oiio_provenance
 
 CHECKS = {
     "source-identity",
@@ -37,6 +40,7 @@ CHECKS = {
     "ceres-cpu-ba",
     "offline-vocabulary",
     "cpu-loop-detection",
+    FOCAL_CHECK,
 }
 
 
@@ -172,6 +176,7 @@ def validate_manifests(
             set(data["validation"].get("checks", [])) >= CHECKS,
             "Incomplete runtime acceptance",
         )
+        check_focal_report(data["validation"].get("xmpFocalLength", {}))
         for key, value in {
             "repository": repo,
             "runId": str(run_id),
@@ -225,6 +230,8 @@ def validate_manifests(
             set(info["cpuValidation"].get("checks", [])) >= CHECKS,
             "Package acceptance is incomplete",
         )
+        check_oiio_provenance(info, platform)
+        check_focal_report(info["cpuValidation"].get("xmpFocalLength", {}))
         for key in LOCK["disabledFeatures"]:
             require(
                 info["features"].get(key) is False,
@@ -339,6 +346,7 @@ def main():
     body = [
         f"COLMAP {LOCK['colmapVersion']}, runtime revision {args.revision}.",
         f"Source: `{LOCK['upstreamCommit']}`. Build scripts: `{build['head_sha']}`.",
+        "This runtime repairs OpenImageIO XMP rational metadata parsing. JPEG/PNG focal-length, invalid metadata fallback and calibration precedence are verified after extraction.",
         "",
         "Download one archive below, verify its adjacent SHA-256 file, then extract it.",
         "No GitHub token, CUDA Toolkit, vcpkg or local compilation is required.",
@@ -347,6 +355,7 @@ def main():
         "",
         "CUDA SIFT / actual Caspar GPU BA: 未验证. CPU acceptance is not GPU BA acceptance.",
         "Windows 10 22H2/11 are compatibility targets, not tested desktop environments.",
+        "macOS 14 arm64 is the deployment target; the current hosted runner is macOS 15. Actual macOS 14 execution remains unverified.",
         "",
         "| Platform | Download | SHA-256 |",
         "|---|---|---|",

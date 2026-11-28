@@ -45,6 +45,8 @@ from common import (
     write_json,
 )
 from compiler_launcher import normalize_argument
+from focal_smoke import expected_cases
+from oiio_patch import patch_identity
 from release import CHECKS, assert_new_release, validate_manifests
 from runtime import (
     Build,
@@ -445,8 +447,9 @@ class RuntimeGateTests(unittest.TestCase):
             "schemaVersion": 1,
             "sourceCommit": LOCK["upstreamCommit"],
             "colmapVersion": LOCK["colmapVersion"],
-            "runtimeRevision": 1,
+            "runtimeRevision": LOCK["runtimeRevision"],
             "platform": "linux",
+            "openImageIOPatch": patch_identity("linux"),
             "features": {
                 **{k: False for k in LOCK["disabledFeatures"]},
                 "CASPAR_ENABLED": True,
@@ -463,7 +466,8 @@ class RuntimeGateTests(unittest.TestCase):
             {
                 "components": [
                     {
-                        "name": "fixture",
+                        "name": "openimageio",
+                        "openImageIOPatch": patch_identity("linux"),
                         "licenseFiles": ["licenses/license.txt"],
                         "runtimeFiles": [
                             "bin/colmap",
@@ -538,6 +542,23 @@ class RuntimeGateTests(unittest.TestCase):
                 RuntimeError, "license/component provenance"
             ):
                 inspect_package(root, "linux")
+
+    def test_missing_or_wrong_focal_patch_identity_blocks_delivery(self):
+        for metadata in ("BUILD-INFO.json", "BUNDLED-COMPONENTS.json"):
+            with tempfile.TemporaryDirectory() as d:
+                root = Path(d)
+                self.fixture(root)
+                file = root / metadata
+                data = read_json(file)
+                entry = (
+                    data
+                    if metadata == "BUILD-INFO.json"
+                    else data["components"][0]
+                )
+                entry["openImageIOPatch"]["patchSha256"] = "0" * 64
+                write_json(file, data)
+                with self.assertRaisesRegex(RuntimeError, "patch provenance"):
+                    inspect_package(root, "linux")
 
     def test_development_suffix_is_allowed_only_for_declared_license_text(self):
         with tempfile.TemporaryDirectory() as d:
@@ -699,12 +720,29 @@ class ReleaseTests(unittest.TestCase):
                 "repository": "ooolabdev/ooosplat-colmap",
                 "platform": platform,
                 "architecture": arch,
-                "runtimeRevision": 1,
+                "runtimeRevision": LOCK["runtimeRevision"],
                 "runId": "42",
                 "runAttempt": "1",
                 "scriptCommit": "a" * 40,
                 "sourceCommit": LOCK["upstreamCommit"],
-                "cpuValidation": {"passed": True, "checks": sorted(CHECKS)},
+                "openImageIOPatch": patch_identity(platform),
+                "cpuValidation": {
+                    "passed": True,
+                    "checks": sorted(CHECKS),
+                    "xmpFocalLength": {
+                        "passed": True,
+                        "cases": [
+                            {
+                                "name": name,
+                                "focalLengthPixels": focal,
+                                "priorFocalLength": prior,
+                                "keypoints": 1,
+                                "passed": True,
+                            }
+                            for name, (focal, prior) in expected_cases().items()
+                        ],
+                    },
+                },
                 "features": {
                     **{k: False for k in LOCK["disabledFeatures"]},
                     "CASPAR_ENABLED": platform != "macos",
@@ -766,7 +804,12 @@ class ReleaseTests(unittest.TestCase):
 
     def validate(self, root):
         return validate_manifests(
-            root, "ooolabdev/ooosplat-colmap", 42, 1, "a" * 40, 1
+            root,
+            "ooolabdev/ooosplat-colmap",
+            42,
+            1,
+            "a" * 40,
+            LOCK["runtimeRevision"],
         )
 
     def test_all_three_same_original_archives(self):
@@ -782,9 +825,10 @@ class ReleaseTests(unittest.TestCase):
             ("verified", False),
             ("scriptCommit", "b" * 40),
             ("runAttempt", "2"),
-            ("runtimeRevision", 2),
+            ("runtimeRevision", LOCK["runtimeRevision"] - 1),
             ("platform", "linux"),
             ("validation", {"passed": True, "checks": ["cpu-sift"]}),
+            ("validation", {"passed": True, "checks": sorted(CHECKS)}),
         ]
         for key, value in changes:
             with tempfile.TemporaryDirectory() as d:
@@ -810,6 +854,24 @@ class ReleaseTests(unittest.TestCase):
             with (root / "linux/runtime.tar.xz").open("ab") as stream:
                 stream.write(b"tampered")
             with self.assertRaises(RuntimeError):
+                self.validate(root)
+
+    def test_release_rejects_wrong_focal_result_even_with_all_check_labels(
+        self,
+    ):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            self.make_archives(root)
+            file = root / "windows/runtime.manifest.json"
+            data = read_json(file)
+            case = next(
+                c
+                for c in data["validation"]["xmpFocalLength"]["cases"]
+                if c["name"] == "rational"
+            )
+            case["focalLengthPixels"] = 2015748.031496063
+            write_json(file, data)
+            with self.assertRaisesRegex(RuntimeError, "Incorrect focal-length"):
                 self.validate(root)
 
     def test_existing_tag_or_release(self):
@@ -992,11 +1054,18 @@ class WorkflowAndFixtureTests(unittest.TestCase):
             release["on"]["workflow_dispatch"]["inputs"]["publish"]["default"],
             "false",
         )
+        self.assertEqual(
+            release["on"]["workflow_dispatch"]["inputs"]["runtime_revision"][
+                "default"
+            ],
+            str(LOCK["runtimeRevision"]),
+        )
         build = yaml.load(
             (workflows / "runtime-build.yml").read_text(),
             Loader=yaml.BaseLoader,
         )
         workflow_text = (workflows / "runtime-build.yml").read_text()
+        self.assertIn("'macos': 'macos-15'", workflow_text)
         self.assertIn("gfortran-12", workflow_text)
         self.assertNotIn("g++-12 gfortran pkg-config", workflow_text)
         self.assertEqual(

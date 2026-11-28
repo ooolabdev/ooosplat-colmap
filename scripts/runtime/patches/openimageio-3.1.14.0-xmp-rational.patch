@@ -1,0 +1,162 @@
+diff --git a/src/libOpenImageIO/xmp.cpp b/src/libOpenImageIO/xmp.cpp
+--- a/src/libOpenImageIO/xmp.cpp
++++ b/src/libOpenImageIO/xmp.cpp
+@@ -3,6 +3,9 @@
+ // https://github.com/AcademySoftwareFoundation/OpenImageIO
+ 
+ 
++#include <charconv>
++#include <cmath>
++#include <cstdint>
+ #include <iostream>
+ 
+ #include <tsl/robin_map.h>
+@@ -275,6 +278,49 @@
+ 
+ 
+ 
++// Known EXIF rationals have FLOAT metadata types, just as when they are read
++// from binary EXIF. Parse the entire XMP value rather than just its numerator.
++static bool
++parse_rational_float(string_view s, float& value)
++{
++    s = Strutil::strip(s);
++    if (s.empty())
++        return false;
++    const size_t slash = s.find('/');
++    if (slash == string_view::npos) {
++        // Also accept decimal representations used by existing XMP producers.
++        size_t consumed = 0;
++        value = Strutil::stof(s, &consumed);
++        return consumed == s.size() && std::isfinite(value);
++    }
++
++    // Use 64-bit signed integers to cover both TIFF_RATIONAL's uint32 and
++    // TIFF_SRATIONAL's int32 components without clamping or losing digits.
++    const auto parse_component = [](string_view part, std::int64_t& result) {
++        part = Strutil::strip(part);
++        if (part.empty())
++            return false;
++        if (part.front() == '+') {
++            part.remove_prefix(1);
++            if (part.empty() || part.front() < '0' || part.front() > '9')
++                return false;
++        }
++        const char* end = part.data() + part.size();
++        const auto parsed = std::from_chars(part.data(), end, result);
++        return parsed.ec == std::errc() && parsed.ptr == end;
++    };
++    std::int64_t numerator = 0, denominator = 0;
++    if (!parse_component(s.substr(0, slash), numerator)
++        || !parse_component(s.substr(slash + 1), denominator)
++        || denominator == 0)
++        return false;
++    value = static_cast<float>(static_cast<double>(numerator)
++                               / static_cast<double>(denominator));
++    return std::isfinite(value);
++}
++
++
++
+ // Utility: add an attribute to the spec with the given xml name and
+ // value.  Search for it in xmptag, and if found that will tell us what
+ // the type is supposed to be, as well as any special handling.  If not
+@@ -399,11 +445,18 @@
+         spec.attribute(oiioname, Strutil::from_string<unsigned int>(xmlvalue));
+         return sizeof(unsigned int);
+     } else if (oiiotype == TypeDesc::FLOAT) {
++        float value = 0.0f;
++        if (special & Rational) {
++            if (!parse_rational_float(xmlvalue, value))
++                return 0;
++        } else {
++            value = Strutil::stof(xmlvalue);
++        }
+         std::vector<float> vals;
+         if ((special & (IsList | IsSeq))
+             && spec.extra_attribs.contains(xmlname))
+             vals = spec.extra_attribs[xmlname].as_vec<float>();
+-        vals.push_back(Strutil::stof(xmlvalue));
++        vals.push_back(value);
+         TypeDesc t = oiiotype;
+         if (vals.size() > 1)
+             t.arraylen = vals.size();
+diff --git a/src/libOpenImageIO/imagespec_test.cpp b/src/libOpenImageIO/imagespec_test.cpp
+--- a/src/libOpenImageIO/imagespec_test.cpp
++++ b/src/libOpenImageIO/imagespec_test.cpp
+@@ -5,6 +5,7 @@
+ 
+ #include <OpenImageIO/imagebuf.h>
+ #include <OpenImageIO/imageio.h>
++#include <OpenImageIO/tiffutils.h>
+ #include <OpenImageIO/unittest.h>
+ 
+ using namespace OIIO;
+@@ -360,6 +361,59 @@
+ 
+ 
+ 
++static void
++test_xmp_rational_attributes()
++{
++    const char* opening = R"XML(<x:xmpmeta xmlns:x="adobe:ns:meta/">
++<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
++<rdf:Description xmlns:exif="http://ns.adobe.com/exif/1.0/" )XML";
++    const char* closing = "</rdf:Description></rdf:RDF></x:xmpmeta>";
++    ImageSpec spec;
++    std::string xml = std::string(opening) + R"XML(
++exif:FocalLength="125/2" exif:FocalPlaneXResolution="8192000/1419"
++exif:FocalPlaneResolutionUnit="2" exif:ExposureBiasValue="-7/3">
++<exif:FocalPlaneYResolution>5464000/947</exif:FocalPlaneYResolution>
++</rdf:Description></rdf:RDF></x:xmpmeta>)XML";
++    OIIO_CHECK_ASSERT(decode_xmp(string_view(xml), spec));
++    OIIO_CHECK_EQUAL(spec.getattributetype("Exif:FocalLength"), TypeFloat);
++    OIIO_CHECK_EQUAL(spec.getattributetype("Exif:FocalPlaneXResolution"),
++                     TypeFloat);
++    OIIO_CHECK_EQUAL(spec.get_float_attribute("Exif:FocalLength"), 62.5f);
++    OIIO_CHECK_EQUAL(spec.get_float_attribute("Exif:FocalPlaneXResolution"),
++                     float(8192000.0 / 1419.0));
++    OIIO_CHECK_EQUAL(spec.get_float_attribute("Exif:FocalPlaneYResolution"),
++                     float(5464000.0 / 947.0));
++    OIIO_CHECK_EQUAL(spec.get_float_attribute("Exif:ExposureBiasValue"),
++                     float(-7.0 / 3.0));
++    OIIO_CHECK_EQUAL(spec.get_int_attribute("Exif:FocalPlaneResolutionUnit"),
++                     2);
++
++    ImageSpec decimal;
++    xml = std::string(opening)
++          + "exif:FocalLength=\"12.5\" exif:FocalPlaneXResolution=\"4294967295/3\">"
++          + closing;
++    OIIO_CHECK_ASSERT(decode_xmp(string_view(xml), decimal));
++    OIIO_CHECK_EQUAL(decimal.get_float_attribute("Exif:FocalLength"), 12.5f);
++    OIIO_CHECK_EQUAL(decimal.get_float_attribute("Exif:FocalPlaneXResolution"),
++                     float(4294967295.0 / 3.0));
++
++    // An invalid field must not overwrite a valid attribute already supplied
++    // by the binary EXIF reader, or introduce a new false metadata value.
++    for (const char* invalid : {"1/0", "1/", "/2", "1/2/3", "1/2junk",
++                                "9223372036854775808/1", "2.5junk", "NaN"}) {
++        ImageSpec old;
++        old.attribute("Exif:FocalLength", 75.0f);
++        xml = std::string(opening) + "exif:FocalLength=\"" + invalid
++              + "\" exif:FocalPlaneXResolution=\"" + invalid + "\">" + closing;
++        OIIO_CHECK_ASSERT(decode_xmp(string_view(xml), old));
++        OIIO_CHECK_EQUAL(old.get_float_attribute("Exif:FocalLength"), 75.0f);
++        OIIO_CHECK_EQUAL(old.getattributetype("Exif:FocalPlaneXResolution"),
++                         TypeUnknown);
++    }
++}
++
++
++
+ int
+ main(int /*argc*/, char* /*argv*/[])
+ {
+@@ -371,6 +425,7 @@
+     test_get_attribute();
+     test_imagespec_from_ROI();
+     test_imagespec_from_xml();
++    test_xmp_rational_attributes();
+ 
+     return unit_test_failures;
+ }

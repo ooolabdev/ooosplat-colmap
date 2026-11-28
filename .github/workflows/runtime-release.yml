@@ -15,7 +15,7 @@ on:
       runtime_revision:
         description: Revision already built; must match the lock
         type: string
-        default: '1'
+        default: '2'
         required: true
       publish:
         description: Explicitly publish the validated original archives

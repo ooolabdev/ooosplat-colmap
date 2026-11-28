@@ -1,12 +1,16 @@
 COLMAP
 ======
 
-This fork maintains a manually triggered COLMAP **4.2.1 runtime.1** build and
+This fork maintains a manually triggered COLMAP **4.2.1 runtime.2** build and
 distribution pipeline for Windows x64, Linux x64 and macOS arm64. It builds an
 independent, pinned upstream checkout; it does not change upstream algorithms.
 The runtime includes the locked offline SIFT/FAISS vocabulary for loop detection.
+Revision 2 repairs OpenImageIO's XMP rational focal-length metadata parsing.
+The [previous runtime.1 Release](https://github.com/ooolabdev/ooosplat-colmap/releases/tag/colmap-4.2.1-runtime.1)
+remains available; revision 2 is pending real three-platform build acceptance.
 See [runtime downloads, verification and reproduction](doc/runtime-distribution.md)
-and [OOOSplat integration notes](doc/runtime-ooosplat.md). Packages become available
+and [OOOSplat integration notes](doc/runtime-ooosplat.md), including the
+[focal-length regression](doc/runtime-focal-fix.md). Packages become available
 only after the real platform builds and acceptance checks pass and a maintainer
 explicitly publishes a Release. No precompiled build success is claimed here.
 

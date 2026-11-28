@@ -23,6 +23,10 @@ from common import (
     verify_checksums,
     write_json,
 )
+from focal_smoke import CHECK as FOCAL_CHECK
+from focal_smoke import check_report as check_focal_report
+from focal_smoke import verify_focal
+from oiio_patch import check_provenance as check_oiio_provenance
 
 UNICODE_WORK_DIR = "中文 路径 CPU 验收"
 
@@ -151,6 +155,7 @@ def inspect_package(root, platform):
         info["runtimeRevision"] == LOCK["runtimeRevision"],
         "Wrong runtime revision",
     )
+    check_oiio_provenance(info, platform)
     require(
         info.get("offlineVocabulary") == LOCK["offlineVocabulary"],
         "Wrong offline vocabulary identity",
@@ -179,6 +184,9 @@ def inspect_package(root, platform):
         "Wrong GPU architectures",
     )
     components = read_json(root / "BUNDLED-COMPONENTS.json")
+    oiio = [c for c in components["components"] if c["name"] == "openimageio"]
+    require(len(oiio) == 1, "Missing OpenImageIO component provenance")
+    check_oiio_provenance(oiio[0], platform)
     covered = set()
     license_texts = set()
     for component in components["components"]:
@@ -434,6 +442,7 @@ def local_verify(root, work, platform):
         ("BundleAdjustmentCaspar." in help_ba) is (platform != "macos"),
         "Executable Caspar capability mismatch",
     )
+    focal_report = verify_focal(cli, work / "焦距 xmp focal")
     images_dir = work / "图像 images"
     masks = images(images_dir)
     database = work / "features 数据库.db"
@@ -600,6 +609,7 @@ def local_verify(root, work, platform):
             "ceres-cpu-ba",
             "offline-vocabulary",
             "cpu-loop-detection",
+            FOCAL_CHECK,
         ],
         "environment": {
             "developmentSearchPathsRemoved": True,
@@ -609,6 +619,7 @@ def local_verify(root, work, platform):
         "loadedFiles": sorted(loaded),
         "commands": calls,
         "gpuValidation": info["gpuValidation"],
+        "xmpFocalLength": focal_report,
         "offlineVocabulary": {
             "sha256": LOCK["offlineVocabulary"]["sha256"],
             "path": LOCK["offlineVocabulary"]["path"],
@@ -621,7 +632,7 @@ def local_verify(root, work, platform):
 
 @contextmanager
 def isolate(build):
-    candidates = [build.root / name for name in ("i", "cuda", "install")]
+    candidates = [build.root / name for name in ("i", "cuda", "omp", "install")]
     renamed = []
     try:
         for source in candidates:
@@ -748,6 +759,8 @@ def verify(build, root):
     shutil.copytree(
         work, build.logs / ("acceptance-" + index), dirs_exist_ok=True
     )
+    require(report.get("passed") is True, "CPU runtime acceptance did not pass")
+    check_focal_report(report.get("xmpFocalLength", {}))
     if index == "stage":
         info = read_json(Path(root) / "BUILD-INFO.json")
         info["cpuValidation"] = report

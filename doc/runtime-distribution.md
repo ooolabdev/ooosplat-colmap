@@ -2,9 +2,10 @@
 # COLMAP 4.2.1 预编译运行包
 
 本 fork 维护构建、验证与分发流程。上游算法源码和 Caspar 生成文件保持原样。
-当前新增流程尚未完成真实三平台编译验收，首次构建通过之前没有可用包承诺。
-COLMAP 上游版本为 `4.2.1`；本仓库打包修订版本为 `runtime.1`，首版标签为
-`colmap-4.2.1-runtime.1`。修订运行包时增加锁定文件中的 `runtimeRevision`，
+COLMAP 上游版本仍为 `4.2.1`；当前待构建的打包修订版本为 `runtime.2`，
+包含 [OpenImageIO XMP 分数焦距修复](runtime-focal-fix.md)。`runtime.2` 尚未完成真实三平台编译与解压验收。
+已经发布的 [runtime.1](https://github.com/ooolabdev/ooosplat-colmap/releases/tag/colmap-4.2.1-runtime.1)
+保持不变。新版本发布标签为 `colmap-4.2.1-runtime.2`；修订运行包时增加锁定文件中的 `runtimeRevision`，
 上游版本与运行时修订号分别管理，禁止覆盖已有标签或资产。
 
 ## 下载与解压
@@ -19,7 +20,7 @@ Actions 权限、CUDA Toolkit、vcpkg 或本地编译。
 Windows 用 PowerShell 校验后解压（将文件名替换为下载的实际名称）：
 
 ```powershell
-$archive = 'colmap-4.2.1-runtime.1-windows-x64-<sha>-run<id>-attempt<attempt>.zip'
+$archive = 'colmap-4.2.1-runtime.2-windows-x64-<sha>-run<id>-attempt<attempt>.zip'
 $expected = ((Get-Content -LiteralPath "$archive.sha256").Trim() -split '\s+')[0]
 if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expected) {
     throw 'SHA-256 mismatch'
@@ -66,13 +67,16 @@ SHA-256 可检测损坏；需锁定可信版本时，在消费项目自己的清
 |---|---|---|---|
 | Windows x64 | windows-2022 / VS2022 MSVC | Windows 10 22H2、Windows 11 | CPU SIFT、CUDA SIFT、Ceres CPU BA、Caspar f32 |
 | Linux x64 | ubuntu-22.04 / GCC 12 | Ubuntu 22.04、glibc 2.35 | CPU SIFT、CUDA SIFT、Ceres CPU BA、Caspar f32 |
-| macOS arm64 | macos-14 / Apple Clang | macOS 14 Apple Silicon | CPU SIFT、Ceres CPU BA |
+| macOS arm64 | macos-15 / Apple Clang | macOS 14 Apple Silicon（部署目标，待实机验证） | CPU SIFT、Ceres CPU BA |
 
 runner 架构以 [GitHub 官方说明](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)
 和运行时检查为准。实际镜像、编译器、Windows SDK / Xcode SDK 与依赖版本写入
 `BUILD-INFO.json`。Windows Server runner 实测与 Windows 10/11 桌面兼容目标分别记录，
 没有通过桌面实机测试便不声称桌面验证完成。Linux 对所有打包 ELF 检查 glibc 符号要求，
 再在干净 Ubuntu 22.04 容器验收；macOS 检查全部 Mach-O 的 arm64 和部署目标。
+GitHub 自 2026 年 11 月 2 日起已[停用 macOS 14 runner](https://github.com/actions/runner-images/issues/13518)，
+因此在 `macos-15` arm64 runner 上为 macOS 14.0 重新从源码构建运行依赖，
+不把新 runner 的系统版本作为旧版本兼容性实测结论。
 
 保留数据库、特征匹配、稀疏重建、JPEG/PNG、独立灰度蒙版。八个上游开关
 `GUI_ENABLED`、`OPENGL_ENABLED`、`MVS_ENABLED`、`ONNX_ENABLED`、`CGAL_ENABLED`、
@@ -216,14 +220,20 @@ Windows 完整路径预算 <240 字符，TEMP <32 字符，预检在耗时依赖
 Caspar f32 源文件及 CCCL，使用全部架构和 `/Zc:preprocessor`。
 配置后还核对 Ninja 展开的实际命令、对象和依赖路径，不依赖注册表长路径设置。
 
-macOS 隔离验收会临时隐藏 `/opt/homebrew`，仅允许在 `GITHUB_ACTIONS=true` 的
+macOS 隔离验收用 sandbox-exec 禁止访问 `/opt/homebrew`，并临时隐藏构建根目录中
+的 vcpkg、OpenMP 和安装目录。仅允许在 `GITHUB_ACTIONS=true` 的
 一次性 runner 上执行完整 `verify/package`，结束后恢复。不要在个人 macOS 工作站上
 伪造该标志；在那里可构建和 collect，完整隔离验收交由一次性 Actions runner。
 
-Homebrew 保留现有方案，记录实际公式版本、来源校验和配方身份，未将公式版本
-改为另一套全锁定依赖管理。runner 镜像和系统编译器也会更新，身份变化会隔离缓存；
-此处“复现”指锁定算法、工具和配置后重跑验收，不保证任意日期逐字节一致。
-需要历史完全相同 Homebrew 依赖时，在一次性环境按包元数据恢复相应配方和 bottle。
+为保留原 macOS 14.0 部署目标，revision 2 在 macOS 15 runner 上使用锁定 vcpkg
+`arm64-osx` 源码构建运行依赖，额外保留必须的 GLEW，使用 LLVM 20.1.8 锁定源码
+构建 OpenMP。Homebrew 仍提供并记录构建期工具，但不将面向新系统构建的 bottle
+混入运行包。三平台均使用 OpenImageIO 3.1.14.0 的已修正 port，未更改 COLMAP
+算法。macOS 原 runtime.1 使用 Homebrew 的 OpenImageIO 3.1.16.0_1，依赖集合变化，
+原 Homebrew 包附带的额外可选编解码器不作为
+revision 2 的兼容承诺；JPEG/PNG、独立蒙版及已有 COLMAP 能力仍由真实验收覆盖。
+runner 镜像和系统编译器也会更新，身份变化会隔离缓存；此处“复现”指锁定算法、
+工具、依赖与配置后重跑验收，不保证任意日期逐字节一致。
 
 vcpkg 二进制缓存与 ccache 在兼容前缀内恢复。键包含平台、架构、实际编译器/SDK、
 CUDA、vcpkg 提交、triplet、依赖配置、构建配置；编译缓存进一步包含实际安装依赖。

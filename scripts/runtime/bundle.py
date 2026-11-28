@@ -24,6 +24,8 @@ from common import (
     verify_checksums,
     write_json,
 )
+from focal_smoke import check_report as check_focal_report
+from oiio_patch import check_provenance as check_oiio_provenance
 
 LINUX_SYSTEM = re.compile(
     r"^(?:ld-linux-x86-64\.so\.2|libgcc_s\.so\.1|lib(?:c|m|pthread|dl|rt|resolv|util|anl)\.so\.[0-9]+)$"
@@ -135,6 +137,32 @@ def shared_runtime(path, kind):
         if kind == "pe":
             stream.seek(struct.unpack_from("<I", header, 0x3C)[0] + 22)
             return bool(struct.unpack("<H", stream.read(2))[0] & 0x2000)
+        if kind == "macho":
+            magic = header[:4]
+            if magic in (b"\xcf\xfa\xed\xfe", b"\xfe\xed\xfa\xcf"):
+                endian = "<" if magic == b"\xcf\xfa\xed\xfe" else ">"
+                # MH_DYLIB or MH_BUNDLE; omit build-time Mach-O executables.
+                return struct.unpack_from(endian + "I", header, 12)[0] in (6, 8)
+            endian = ">" if magic == b"\xca\xfe\xba\xbe" else "<"
+            count = struct.unpack_from(endian + "I", header, 4)[0]
+            kinds = []
+            for index in range(count):
+                stream.seek(8 + index * 20 + 8)
+                offset = struct.unpack(endian + "I", stream.read(4))[0]
+                stream.seek(offset)
+                slice_header = stream.read(16)
+                require(
+                    slice_header[:4]
+                    in (b"\xcf\xfa\xed\xfe", b"\xfe\xed\xfa\xcf"),
+                    "Unexpected Mach-O universal slice",
+                )
+                slice_endian = (
+                    "<" if slice_header[:4] == b"\xcf\xfa\xed\xfe" else ">"
+                )
+                kinds.append(
+                    struct.unpack_from(slice_endian + "I", slice_header, 12)[0]
+                )
+            return bool(kinds) and all(k in (6, 8) for k in kinds)
     return False
 
 
@@ -150,25 +178,19 @@ class Collector:
         self.platform = build.platform
         self.owners = {}
         self.files = {}
-        self.brew = {}
+        for listing in (build.root / "i/vcpkg/info").glob("*.list"):
+            component = listing.name.split("_")[0]
+            for line in listing.read_text().splitlines():
+                self.owners[str((build.root / "i" / line).resolve())] = (
+                    component
+                )
+        for path in (build.root / "i" / build.triplet).rglob("*"):
+            if path.is_file() and runtime_type(path):
+                self.files.setdefault(path.name.lower(), []).append(path)
         if self.platform != "macos":
-            for listing in (build.root / "i/vcpkg/info").glob("*.list"):
-                component = listing.name.split("_")[0]
-                for line in listing.read_text().splitlines():
-                    self.owners[str((build.root / "i" / line).resolve())] = (
-                        component
-                    )
-            for path in (build.root / "i" / build.triplet).rglob("*"):
-                if path.is_file() and runtime_type(path):
-                    self.files.setdefault(path.name.lower(), []).append(path)
             for path in (build.root / "cuda").rglob("*"):
                 if path.is_file() and runtime_type(path):
                     self.files.setdefault(path.name.lower(), []).append(path)
-        else:
-            self.brew = {
-                f["name"]: f
-                for f in build.state["dependencyInventory"]["formulae"]
-            }
 
     def license(self, component, files, version=None, source=None):
         require(files, f"Missing license files for {component}")
@@ -187,83 +209,20 @@ class Collector:
             "runtimeFiles": [],
         }
 
-    def brew_license(self, name):
-        if name in self.components:
-            return
-        require(name in self.brew, f"Unknown Homebrew component: {name}")
-        formula = self.brew[name]
-        cellar = Path(self.build.state["brewPrefix"]) / "Cellar" / name
-        installed = formula["installed"]
-        require(installed, f"Homebrew {name} is not installed")
-        versions = [cellar / x["version"] for x in installed]
-        candidates = [
-            p
-            for v in versions
-            for p in v.rglob("*")
-            if p.is_file()
-            and re.match(
-                r"^(LICENSE|COPYING|NOTICE|COPYRIGHT)(?:[._-].*)?$",
-                p.name,
-                re.I,
-            )
-        ]
-        source = formula["urls"]["stable"]
-        if not candidates:
-            # Bottle receipts usually omit full license texts. Obtain the exact
-            # formula source archive, verify its published SHA, then copy texts.
-            require(
-                len(installed) == 1
-                and installed[0]["version"].split("_")[0]
-                == formula["versions"]["stable"],
-                f"Cannot identify the installed source license for {name}",
-            )
-            archive = download(
-                {"url": source["url"], "sha256": source["checksum"]},
-                self.build.root / "license-sources" / name,
-            )
-            target = self.build.root / "license-sources" / name / "source"
-            extract(archive, target)
-            candidates = [
-                p
-                for p in target.rglob("*")
-                if p.is_file()
-                and re.match(
-                    r"^(LICENSE|COPYING|NOTICE|COPYRIGHT)(?:[._-].*)?$",
-                    p.name,
-                    re.I,
-                )
-            ]
-        self.license(
-            name, candidates, [x["version"] for x in installed], source
-        )
-        self.components[name]["homebrewRecipe"] = {
-            k: formula.get(k)
-            for k in (
-                "tap_git_head",
-                "ruby_source_path",
-                "ruby_source_checksum",
-                "license",
-            )
-        }
-
     def owner(self, path):
         path = path.resolve()
         if path.is_relative_to(self.root):
             original = self.origins.get(str(path))
             require(original, f"Unattributed staged runtime: {path}")
             path = Path(original).resolve()
-        if self.platform == "macos":
-            prefix = Path(self.build.state["brewPrefix"]) / "Cellar"
-            try:
-                name = path.relative_to(prefix).parts[0]
-            except ValueError as error:
-                raise RuntimeError(
-                    f"Unattributed macOS runtime: {path}"
-                ) from error
-            self.brew_license(name)
-            return name
         if str(path) in self.owners:
             return self.owners[str(path)]
+        if self.platform == "macos":
+            require(
+                path.is_relative_to(self.build.root / "omp"),
+                f"Unattributed macOS runtime; refusing a host/Homebrew library: {path}",
+            )
+            return "libomp"
         cuda = self.build.root / "cuda"
         if path.is_relative_to(cuda):
             rel = path.relative_to(cuda).as_posix()
@@ -464,7 +423,12 @@ class Collector:
                     for p in rpaths
                 ]
                 candidates += [
-                    Path(self.build.state["brewPrefix"]) / "lib" / name[7:]
+                    self.build.root
+                    / "i"
+                    / self.build.triplet
+                    / "lib"
+                    / name[7:],
+                    self.build.root / "omp/lib" / name[7:],
                 ]
                 resolved = str(next((p for p in candidates if p.is_file()), ""))
             require(
@@ -524,6 +488,7 @@ def collect(build):
         "Build must complete before dependency collection",
     )
     require(not build.stage.exists(), "Staging directory must be fresh")
+    check_oiio_provenance(build.state, build.platform)
     collector = Collector(build)
     if build.platform == "linux":
         build.env["LD_LIBRARY_PATH"] = os.pathsep.join(
@@ -586,50 +551,34 @@ def collect(build):
             url.rsplit("/", 1)[-1].removesuffix(".zip"),
             {"url": url, "sha256": checksum},
         )
+    status = build.state["dependencyInventory"]
+    for share in (build.root / "i" / build.triplet / "share").iterdir():
+        if share.is_dir() and (share / "copyright").is_file():
+            stanza = next(
+                (
+                    s
+                    for s in status.split("\n\n")
+                    if s.startswith("Package: " + share.name + "\n")
+                    and f"Architecture: {build.triplet}\n" in s
+                ),
+                "",
+            )
+            version = re.search(r"^Version: (.+)$", stanza, re.M)
+            collector.license(
+                share.name,
+                [share / "copyright"],
+                version.group(1) if version else None,
+                LOCK["vcpkgCommit"],
+            )
     if build.platform == "macos":
-        for name in (
-            "boost",
-            "eigen",
-            "openimageio",
-            "metis",
-            "glog",
-            "sqlite",
-            "suite-sparse",
-            "ceres-solver",
-            "glew",
+        collector.license(
             "libomp",
-        ):
-            collector.brew_license(name)
-        for formula in collector.brew.values():
-            if formula["name"] not in ("openimageio",):
-                continue
-            prefix = Path(build.state["brewPrefix"]) / "opt" / formula["name"]
-            for path in prefix.resolve().rglob("*"):
-                if (
-                    path.is_file()
-                    and runtime_type(path) == "macho"
-                    and path.suffix in (".so", ".dylib")
-                ):
-                    collector.copy(path)
+            [build.root / "llvm-src/openmp/LICENSE.TXT"],
+            build.state["libomp"]["version"],
+            build.state["libomp"],
+        )
+        collector.copy(build.root / "omp/lib/libomp.dylib")
     else:
-        status = build.state["dependencyInventory"]
-        for share in (build.root / "i" / build.triplet / "share").iterdir():
-            if share.is_dir() and (share / "copyright").is_file():
-                stanza = next(
-                    (
-                        s
-                        for s in status.split("\n\n")
-                        if s.startswith("Package: " + share.name + "\n")
-                    ),
-                    "",
-                )
-                version = re.search(r"^Version: (.+)$", stanza, re.M)
-                collector.license(
-                    share.name,
-                    [share / "copyright"],
-                    version.group(1) if version else None,
-                    LOCK["vcpkgCommit"],
-                )
         all_cuda_texts = []
         for name, entry in build.state["cudaAssembly"].items():
             texts = [build.root / "cuda" / p for p in entry["licenseFiles"]]
@@ -646,52 +595,51 @@ def collect(build):
             LOCK["cuda"]["release"],
             "NVIDIA redistributable archives",
         )
-        # Keep all dependency runtime libraries/plugins. No size/name heuristic
-        # selects which unknown libraries are safe to remove.
-        dependency = build.root / "i" / build.triplet
-        for p in dependency.rglob("*"):
-            if (
-                p.is_file()
-                and "debug" not in p.relative_to(dependency).parts
-                and runtime_type(p)
-            ):
-                # ELF headers distinguish shared objects from helper executables;
-                # neither library names nor executable permission bits suffice.
-                kind = runtime_type(p)
-                shared = shared_runtime(p, kind)
-                if kind == "elf":
-                    # PIE helpers are ET_DYN too; installed tools are an explicit
-                    # development category, while plugin directories are retained.
-                    shared = shared and not p.is_relative_to(
-                        dependency / "tools"
-                    )
-                if shared:
-                    collector.copy(p)
-        if build.platform == "windows":
-            redist = Path(os.environ["VCToolsRedistDir"])
-            runtime_license = download(
-                LOCK["msvcRuntimeLicense"], build.root / "downloads"
-            )
-            require(
-                runtime_license.stat().st_size
-                == LOCK["msvcRuntimeLicense"]["bytes"],
-                "MSVC runtime license size mismatch",
-            )
-            collector.license(
-                "MSVC",
-                [runtime_license],
-                os.environ["VCToolsVersion"],
-                {
-                    "license": LOCK["msvcRuntimeLicense"]["directoryUrl"],
-                    "document": LOCK["msvcRuntimeLicense"]["url"],
-                    "sha256": LOCK["msvcRuntimeLicense"]["sha256"],
-                    "redistributable": "Microsoft Visual Studio redistributable CRT",
-                },
-            )
-            for p in redist.glob("x64/Microsoft.VC*.*/*.dll"):
-                if p.parent.name.endswith((".CRT", ".OpenMP")):
-                    collector.copy(p)
-                collector.files.setdefault(p.name.lower(), []).append(p)
+    # Keep all installed dependency libraries/plugins, excluding development
+    # tools and debug variants, on every platform.
+    dependency = build.root / "i" / build.triplet
+    for p in dependency.rglob("*"):
+        if p.is_file() and "debug" not in p.relative_to(dependency).parts:
+            kind = runtime_type(p)
+            if kind == "elf" and p.is_relative_to(dependency / "tools"):
+                continue  # ET_DYN PIE helper executables are not libraries.
+            if kind and shared_runtime(p, kind):
+                collector.copy(p)
+    if build.platform == "windows":
+        redist = Path(os.environ["VCToolsRedistDir"])
+        runtime_license = download(
+            LOCK["msvcRuntimeLicense"], build.root / "downloads"
+        )
+        require(
+            runtime_license.stat().st_size
+            == LOCK["msvcRuntimeLicense"]["bytes"],
+            "MSVC runtime license size mismatch",
+        )
+        collector.license(
+            "MSVC",
+            [runtime_license],
+            os.environ["VCToolsVersion"],
+            {
+                "license": LOCK["msvcRuntimeLicense"]["directoryUrl"],
+                "document": LOCK["msvcRuntimeLicense"]["url"],
+                "sha256": LOCK["msvcRuntimeLicense"]["sha256"],
+                "redistributable": "Microsoft Visual Studio redistributable CRT",
+            },
+        )
+        for p in redist.glob("x64/Microsoft.VC*.*/*.dll"):
+            if p.parent.name.endswith((".CRT", ".OpenMP")):
+                collector.copy(p)
+            collector.files.setdefault(p.name.lower(), []).append(p)
+    require(
+        "openimageio" in collector.components,
+        "Missing OpenImageIO license/component",
+    )
+    collector.components["openimageio"]["openImageIOPatch"] = build.state[
+        "openImageIOPatch"
+    ]
+    collector.components["openimageio"]["portVersion"] = build.state[
+        "openImageIOInstalledPort"
+    ]["portVersion"]
     target = build.stage / "bin" / executable.name
     shutil.copy2(executable, target)
     if build.platform == "windows":
@@ -930,6 +878,11 @@ def package(build):
     from smoke import verify
 
     report = verify(build, unpacked)
+    require(
+        report.get("passed") is True,
+        "Re-extracted runtime acceptance did not pass",
+    )
+    check_focal_report(report.get("xmpFocalLength", {}))
     manifest = {
         "schemaVersion": 1,
         "verified": True,
