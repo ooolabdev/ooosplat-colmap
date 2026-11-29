@@ -11,6 +11,20 @@ from pathlib import Path
 
 from config import load_profile
 
+GPU_VISIBILITY_VARIABLES = (
+    "HIP_VISIBLE_DEVICES",
+    "ROCR_VISIBLE_DEVICES",
+    "GPU_DEVICE_ORDINAL",
+    # HIP on AMD also honors the CUDA-compatible visibility variable.
+    "CUDA_VISIBLE_DEVICES",
+)
+
+
+def unmask_gpu_devices(env):
+    for key in GPU_VISIBILITY_VARIABLES:
+        env.pop(key, None)
+    return env
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -46,13 +60,7 @@ def main():
 
     # Give the HIP runtime the package's relocated dependencies, not an SDK.
     # AMD documents the Windows HIP runtime as a driver-supplied DLL.
-    for key in (
-        "HIP_VISIBLE_DEVICES",
-        "ROCR_VISIBLE_DEVICES",
-        "GPU_DEVICE_ORDINAL",
-        "CUDA_VISIBLE_DEVICES",
-    ):
-        os.environ.pop(key, None)
+    unmask_gpu_devices(os.environ)
     if platform == "windows":
         dll_search = os.add_dll_directory(str(root / "bin"))
         runtime = ctypes.CDLL(hip.WINDOWS_DRIVER_RUNTIME)
@@ -80,13 +88,7 @@ def main():
         if dll_search is not None:
             dll_search.close()
 
-    env = sanitized_env(platform)
-    for key in (
-        "HIP_VISIBLE_DEVICES",
-        "ROCR_VISIBLE_DEVICES",
-        "GPU_DEVICE_ORDINAL",
-    ):
-        env.pop(key, None)
+    env = unmask_gpu_devices(sanitized_env(platform))
     exe = root / "bin" / ("colmap.exe" if platform == "windows" else "colmap")
     loaded = set()
     calls = []

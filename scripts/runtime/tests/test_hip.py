@@ -18,6 +18,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import hip
+import hip_smoke
 import release
 from common import PROFILE, compatible_key, sha256, write_json
 from compat import get_adapter
@@ -34,6 +35,19 @@ class HipProfileTests(unittest.TestCase):
     def setUp(self):
         self.profile = load_profile(profile_id=PROFILE_ID)
         self.lock = self.profile.lock
+
+    def test_real_gpu_acceptance_does_not_inherit_cpu_visibility_masks(self):
+        environment = {
+            "HIP_VISIBLE_DEVICES": "",
+            "ROCR_VISIBLE_DEVICES": "",
+            "GPU_DEVICE_ORDINAL": "",
+            "CUDA_VISIBLE_DEVICES": "-1",
+            "PATH": "isolated-runtime-path",
+        }
+        self.assertEqual(
+            hip_smoke.unmask_gpu_devices(environment),
+            {"PATH": "isolated-runtime-path"},
+        )
 
     def test_stable_is_default_and_hip_is_opt_in(self):
         self.assertEqual(PROFILE.id, "4.2.1-runtime.2")
