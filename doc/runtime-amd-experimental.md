@@ -19,6 +19,8 @@ SDK 使用 AMD 官方 [TheRock wheel 仓库](https://stable.repo.amd.com/rocm/co
 
 Windows 实验配置针对官方锁定 PoseLib CMake 目标移除仅 Unix 目标需要的 `-fPIC`（Windows MSVC ABI 的 Clang 明确不支持该开关），并通过 PoseLib 原有 `WERROR=OFF` 保留警告但不将其升为错误。构建脚本在生成的真实编译命令中验证这一调整；COLMAP 和 PoseLib 算法源码、依赖源码 SHA 均不改变。
 
+Linux 主机代码链接 GCC 12 的 GNU OpenMP (`libgomp`)；构建与收集时明确优先使用该实际 GNU 运行库，防止 ROCm SDK 中同名 LLVM `libomp` 别名覆盖它。包中记录 Ubuntu `libgomp1` 的许可证、版本和实际来源。
+
 ## 驱动与平台条件
 
 - Windows 依据 [AMD ROCm 10.1 发布说明与支持范围](https://rocm.docs.amd.com/en/docs-10.1.0/about/release-notes.html)，目标为 Windows 11 25H2、相应 AMD GPU 驱动 26.10.41.05 或符合该版本兼容要求的驱动。依据 [AMD Windows 应用部署指引](https://rocm.docs.amd.com/projects/install-on-windows/en/docs-7.2/conceptual/deployment-guidelines.html)，驱动提供 `amdhip64_7.dll`，不随应用重复分发，因此 **Windows HIP 包即使选择 CPU SIFT 也需要可加载的兼容 HIP 驱动运行时**。没有该运行时请使用稳定包的 CPU 模式。无需安装完整 HIP SDK。

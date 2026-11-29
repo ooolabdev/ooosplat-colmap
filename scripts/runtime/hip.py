@@ -5,6 +5,7 @@ import email.parser
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tarfile
 import zipfile
@@ -85,6 +86,56 @@ def library_path(root):
     )
 
 
+def linux_gomp_library():
+    """GCC-built COLMAP must use its actual GNU OpenMP runtime, not the
+    AMD SDK's libgomp.so.1 alias to LLVM libomp.
+    """
+    selected = subprocess.check_output(
+        ["/usr/bin/g++-12", "-print-file-name=libgomp.so"], text=True
+    ).strip()
+    path = Path(selected)
+    require(
+        path.is_absolute() and path.is_file(),
+        "Cannot locate GCC 12 GNU OpenMP runtime",
+    )
+    resolved = path.resolve()
+    require(
+        resolved.is_relative_to(Path("/usr/lib"))
+        and resolved.name.startswith("libgomp.so.1"),
+        "Wrong GNU OpenMP runtime identity",
+    )
+    return path, resolved
+
+
+def linux_library_path(root):
+    # Prioritize only the actual GNU OpenMP alias. Do not prepend all host
+    # libraries, which could shadow the locked AMD SDK components.
+    _, actual = linux_gomp_library()
+    directory = Path(root) / "gcc-runtime"
+    directory.mkdir(exist_ok=True)
+    alias = directory / "libgomp.so.1"
+    if not alias.exists():
+        alias.symlink_to(actual)
+    require(
+        alias.is_symlink() and alias.resolve() == actual,
+        "Mixed Linux GNU OpenMP runtime",
+    )
+    return str(directory) + os.pathsep + library_path(root)
+
+
+def check_linux_openmp_link(command, gcc_library):
+    libraries = set(
+        re.findall(
+            r'(?:^|\s)["\']?([^\s"\']*/lib(?:gomp|omp)\.so(?:\.[0-9]+)*)(?=["\']?(?:\s|$))',
+            command,
+        )
+    )
+    require(
+        libraries == {gcc_library},
+        "Actual Linux link did not use only the selected GCC GNU OpenMP runtime",
+    )
+
+
 def apply_environment(build):
     sdk = prefix(build.root)
     for key in list(build.env):
@@ -104,7 +155,7 @@ def apply_environment(build):
         (str(sdk / "bin"), str(sdk / "lib/llvm/bin"), build.env["PATH"])
     )
     if build.platform == "linux":
-        build.env["LD_LIBRARY_PATH"] = library_path(build.root)
+        build.env["LD_LIBRARY_PATH"] = linux_library_path(build.root)
 
 
 def checked_download(entry, directory):
@@ -285,6 +336,14 @@ def check_metadata(info, platform):
             and info.get("hipWindowsAbiProbe")
             and info.get("hipOpenMPProbe"),
             "Missing verified Windows Clang/MSVC ABI and OpenMP provenance",
+        )
+    else:
+        omp = info.get("linuxOpenMPRuntime", {})
+        require(
+            omp.get("origin", "").startswith("/usr/lib/")
+            and Path(omp["origin"]).name.startswith("libgomp.so.1")
+            and re.fullmatch(r"[0-9a-f]{64}", omp.get("sha256", "")),
+            "Missing actual GNU OpenMP runtime provenance",
         )
     require(
         info.get("gpuValidation")
@@ -617,6 +676,19 @@ def check_configuration(build):
             f"CMake selected an external {name}",
         )
     build.state["actualHipCompiler"] = info
+    if build.platform == "linux":
+        requested, actual = linux_gomp_library()
+        selected = Path(cache.get("OpenMP_gomp_LIBRARY", ""))
+        require(
+            selected.is_absolute() and selected.resolve() == actual,
+            "CMake did not select the locked GCC GNU OpenMP runtime",
+        )
+        build.state["linuxOpenMPLinkLibrary"] = str(selected)
+        build.state["linuxOpenMPRuntime"] = {
+            "compilerLibrary": str(requested),
+            "origin": str(actual),
+            "sha256": sha256(actual),
+        }
     if build.platform == "windows":
         for lang, expected in (
             ("C", c_compiler(build.root, build.platform)),
@@ -1171,6 +1243,24 @@ def collect_runtime(collector):
     if build.platform == "windows":
         collector.external[WINDOWS_DRIVER_RUNTIME] = WINDOWS_DRIVER_REQUIREMENT
     else:
+        _, actual = linux_gomp_library()
+        info = build.state["linuxOpenMPRuntime"]
+        require(
+            str(actual) == info["origin"] and sha256(actual) == info["sha256"],
+            "GNU OpenMP runtime changed after compile",
+        )
+        owner = collector.owner(actual)
+        require(
+            owner.split(":", 1)[0] == "libgomp1",
+            "GNU OpenMP runtime lacks Ubuntu libgomp1 provenance",
+        )
+        target = collector.copy(actual)
+        alias = collector.root / "lib/libgomp.so.1"
+        if alias != target:
+            alias.symlink_to(target.name)
+            collector.components[owner]["runtimeFiles"].append(
+                alias.relative_to(collector.root).as_posix()
+            )
         collector.external["AMD amdgpu kernel driver and /dev/kfd"] = (
             "External AMD GPU execution prerequisite"
         )

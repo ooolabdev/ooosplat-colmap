@@ -252,6 +252,17 @@ class HipProfileTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "changed"):
                 hip.check_windows_poselib(build, [command])
 
+    def test_linux_openmp_does_not_accept_rocm_libgomp_alias(self):
+        gcc = "/usr/lib/gcc/x86_64-linux-gnu/12/libgomp.so"
+        amd = "/tmp/h/hip/_rocm_sdk_devel/lib/llvm/lib/libgomp.so.1"
+        hip.check_linux_openmp_link(f"clang++ a.o {gcc} -o colmap", gcc)
+        for command in (
+            f"clang++ a.o {amd} -o colmap",
+            f"clang++ a.o {gcc} {amd} -o colmap",
+        ):
+            with self.assertRaisesRegex(RuntimeError, "GNU OpenMP"):
+                hip.check_linux_openmp_link(command, gcc)
+
 
 class HipReleaseTests(unittest.TestCase):
     def setUp(self):
@@ -368,6 +379,11 @@ class HipReleaseTests(unittest.TestCase):
                     hipWindowsAbiProbe="linked",
                     hipOpenMPProbe="executed",
                 )
+            else:
+                info["linuxOpenMPRuntime"] = {
+                    "origin": "/usr/lib/x86_64-linux-gnu/libgomp.so.1.0.0",
+                    "sha256": "a" * 64,
+                }
             metadata = json.dumps(info).encode()
             files = {
                 "BUILD-INFO.json": metadata,

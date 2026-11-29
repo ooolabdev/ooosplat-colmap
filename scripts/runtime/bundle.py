@@ -537,7 +537,7 @@ def collect(build):
                 *(
                     (build.root / "cuda/lib", build.root / "cuda/lib64")
                     if backend == "cuda"
-                    else hip.library_path(build.root).split(os.pathsep)
+                    else hip.linux_library_path(build.root).split(os.pathsep)
                 ),
                 build.root / "install/lib",
                 build.root / "install/thirdparty",

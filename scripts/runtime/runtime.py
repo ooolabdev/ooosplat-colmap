@@ -1281,6 +1281,7 @@ class Build:
                     "WERROR",
                     "CMAKE_PROJECT_PoseLib_INCLUDE",
                     "OpenMP_omp_LIBRARY",
+                    "OpenMP_gomp_LIBRARY",
                     "CMAKE_MSVC_RUNTIME_LIBRARY",
                 )
             )
@@ -1309,6 +1310,10 @@ class Build:
                 and "debug_nonredist" not in normalized
                 and "libomp140." not in normalized,
                 "Actual Windows link did not use the source-built redistributable OpenMP runtime",
+            )
+        elif self.backend == "hip" and self.platform == "linux":
+            hip.check_linux_openmp_link(
+                link_commands, self.state["linuxOpenMPLinkLibrary"]
             )
 
     def compile(self):

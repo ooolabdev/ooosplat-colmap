@@ -266,6 +266,12 @@ def inspect_package(root, platform):
                 == hip.WINDOWS_DRIVER_REQUIREMENT,
                 "HIP driver runtime must be declared external",
             )
+        else:
+            require(
+                "lib/libgomp.so.1" in covered
+                and (root / "lib/libgomp.so.1").is_file(),
+                "Missing packaged GNU OpenMP runtime",
+            )
     env = sanitized_env(platform)
     runtime_files = []
     for path in root.rglob("*"):
