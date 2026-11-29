@@ -708,6 +708,44 @@ def read_acceptance_report(work):
     return read_json(reports[0])
 
 
+def prepare_linux_validation_image(build):
+    image = "colmap-runtime-validation:22.04"
+    mirrors = [
+        ("archive.ubuntu.com", "security.ubuntu.com"),
+        ("azure.archive.ubuntu.com", "azure.archive.ubuntu.com"),
+    ]
+    # The GitHub Ubuntu runner itself successfully uses the Azure Ubuntu
+    # mirror, including jammy-security. Keep the public mirror as fallback.
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        mirrors.reverse()
+    for index, (archive, security) in enumerate(mirrors):
+        try:
+            build.execute(
+                [
+                    "docker",
+                    "build",
+                    "-t",
+                    image,
+                    "--build-arg",
+                    "UBUNTU_ARCHIVE_MIRROR=" + archive,
+                    "--build-arg",
+                    "UBUNTU_SECURITY_MIRROR=" + security,
+                    "-f",
+                    Path(__file__).parent / "validation.Dockerfile",
+                    Path(__file__).parent,
+                ],
+                "validation-environment",
+            )
+            return image
+        except RuntimeError:
+            if index == len(mirrors) - 1:
+                raise
+            print(
+                f"Ubuntu validation image preparation failed using {archive}; trying the other Ubuntu mirror",
+                flush=True,
+            )
+
+
 def verify(build, root):
     require(
         build.state.get("collected"), "Collect dependencies before verification"
@@ -719,19 +757,7 @@ def verify(build, root):
     require(not work.exists(), "Verification requires a fresh work directory")
     work.mkdir()
     if build.platform == "linux":
-        image = "colmap-runtime-validation:22.04"
-        build.execute(
-            [
-                "docker",
-                "build",
-                "-t",
-                image,
-                "-f",
-                Path(__file__).parent / "validation.Dockerfile",
-                Path(__file__).parent,
-            ],
-            "validation-environment",
-        )
+        image = prepare_linux_validation_image(build)
         build.execute(
             [
                 "docker",

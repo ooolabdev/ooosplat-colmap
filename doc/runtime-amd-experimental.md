@@ -30,6 +30,7 @@ Linux 主机代码链接 GCC 12 的 GNU OpenMP (`libgomp`)；构建与收集时�
 - Windows 依据 [AMD ROCm 10.1 发布说明与支持范围](https://rocm.docs.amd.com/en/docs-10.1.0/about/release-notes.html)，目标为 Windows 11 25H2、相应 AMD GPU 驱动 26.10.41.05 或符合该版本兼容要求的驱动。依据 [AMD Windows 应用部署指引](https://rocm.docs.amd.com/projects/install-on-windows/en/docs-7.2/conceptual/deployment-guidelines.html)，驱动提供 `amdhip64_7.dll`，不随应用重复分发，因此 **Windows HIP 包即使选择 CPU SIFT 也需要可加载的兼容 HIP 驱动运行时**。没有该运行时请使用稳定包的 CPU 模式。无需安装完整 HIP SDK。
 - Linux 用户态库随包分发，外部 GPU 驱动、`/dev/kfd` 和 `/dev/dri/renderD*` 的访问及 GPU 型号需满足 [AMD ROCm 兼容性矩阵](https://rocm.docs.amd.com/en/latest/compatibility/compatibility-matrix.html)。目标 glibc 2.35 / Ubuntu 22.04；具体 GPU 与 HWE kernel 组合按 AMD 10.1 的支持矩阵。编译目标不等于驱动支持承诺。
 - GitHub hosted runner 不提供 AMD GPU 实机执行。Windows CPU 验收使用与锁定 SDK 对应的外置测试 HIP DLL，在归档之外且隔离开发 SDK；Linux 在无 GPU 干净 Ubuntu 容器中验证。两者都不能证明真实 HIP SIFT 的速度、稳定性或模型质量。GPU 验收状态保持“未验证”。
+- Linux 验收容器的准备阶段在官方 Ubuntu Azure 镜像和公共镜像之间有限回退，并保留 APT 签名检查；容器的实际运行验收仍禁用网络。镜像不可用时构建失败，不跳过验收。
 
 ## 构建、验收与独立发布
 

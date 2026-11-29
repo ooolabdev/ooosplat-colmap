@@ -63,6 +63,7 @@ from smoke import (
     inspect_package,
     keypoints,
     macos_sandbox_profile,
+    prepare_linux_validation_image,
     read_acceptance_report,
     sanitized_env,
 )
@@ -1023,6 +1024,40 @@ class WorkflowAndFixtureTests(unittest.TestCase):
             )
         self.assertEqual(
             [call.args[0] for call in sleep.call_args_list], [5, 10]
+        )
+
+    def test_linux_validation_image_uses_ubuntu_mirror_fallback(self):
+        build = SimpleNamespace(execute=lambda *_: None)
+        with (
+            patch.dict(os.environ, {"GITHUB_ACTIONS": "true"}),
+            patch.object(
+                build, "execute", side_effect=[RuntimeError("timeout"), "ok"]
+            ) as execute,
+        ):
+            self.assertEqual(
+                prepare_linux_validation_image(build),
+                "colmap-runtime-validation:22.04",
+            )
+        first, second = [call.args[0] for call in execute.call_args_list]
+        self.assertIn("UBUNTU_ARCHIVE_MIRROR=azure.archive.ubuntu.com", first)
+        self.assertIn("UBUNTU_SECURITY_MIRROR=azure.archive.ubuntu.com", first)
+        self.assertIn("UBUNTU_ARCHIVE_MIRROR=archive.ubuntu.com", second)
+        self.assertIn("UBUNTU_SECURITY_MIRROR=security.ubuntu.com", second)
+
+    def test_linux_validation_image_failure_is_not_accepted(self):
+        build = SimpleNamespace(execute=lambda *_: None)
+        with (
+            patch.dict(os.environ, {"GITHUB_ACTIONS": "false"}),
+            patch.object(
+                build, "execute", side_effect=RuntimeError("APT failed")
+            ) as execute,
+            self.assertRaisesRegex(RuntimeError, "APT failed"),
+        ):
+            prepare_linux_validation_image(build)
+        self.assertEqual(execute.call_count, 2)
+        self.assertIn(
+            "UBUNTU_ARCHIVE_MIRROR=archive.ubuntu.com",
+            execute.call_args_list[0].args[0],
         )
 
     def test_windows_manifest_enables_utf8_active_code_page(self):
