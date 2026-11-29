@@ -303,15 +303,85 @@ class HipProfileTests(unittest.TestCase):
             (root / "ooosplat-faiss-simd-contract.tsv").write_text(
                 "\n".join(rows) + "\n"
             )
-            hip.check_windows_faiss(build, commands)
-            self.assertEqual(
-                build.state["windowsHipFaissSimd"], {g: 1 for g in groups}
-            )
-            commands[0]["command"] = commands[0]["command"].replace(
-                " -mavx2 ", " /arch:AVX2 "
-            )
-            with self.assertRaisesRegex(RuntimeError, "incompatible"):
+            with patch.object(hip, "check_windows_faiss_abi"):
                 hip.check_windows_faiss(build, commands)
+                self.assertEqual(
+                    build.state["windowsHipFaissSimd"], {g: 1 for g in groups}
+                )
+                commands[0]["command"] = commands[0]["command"].replace(
+                    " -mavx2 ", " /arch:AVX2 "
+                )
+                with self.assertRaisesRegex(RuntimeError, "incompatible"):
+                    hip.check_windows_faiss(build, commands)
+
+    def test_faiss_abi_overlay_is_exact_and_scoped_to_two_units(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            build = SimpleNamespace(build=root, state={})
+            source = root / "_deps/faiss-src"
+            overlay = root / "faiss-abi"
+            original = b"void fixture(float* __restrict a);\n"
+            generated = original.replace(b"* __restrict", b"* const __restrict")
+            locked = {
+                **hip.FAISS_ABI,
+                "originalSha256": hashlib.sha256(original).hexdigest(),
+                "overlaySha256": hashlib.sha256(generated).hexdigest(),
+                "declarationQualifiers": 1,
+            }
+            for directory, data in ((source, original), (overlay, generated)):
+                header = directory / locked["header"]
+                header.parent.mkdir(parents=True)
+                header.write_bytes(data)
+            included = f'clang++ -I"{overlay}" -I"{source}"'
+            without = f'clang++ -I"{source}"'
+            active = {
+                hip.canonical_path(str(source / name), "windows"): included
+                for name in locked["translationUnits"]
+            }
+            unaffected = hip.canonical_path(
+                str(source / "other.cpp"), "windows"
+            )
+            active[unaffected] = without
+            affected = next(iter(active))
+            with patch.object(hip, "FAISS_ABI", locked):
+                hip.check_windows_faiss_abi(build, active)
+                self.assertEqual(
+                    build.state["windowsHipFaissAbiOverlay"], locked
+                )
+                for changed in (
+                    {**active, affected: without},
+                    {**active, affected: f'{without} -I"{overlay}"'},
+                    {**active, unaffected: included},
+                ):
+                    with self.assertRaisesRegex(
+                        RuntimeError, "scope or precedence"
+                    ):
+                        hip.check_windows_faiss_abi(build, changed)
+                (overlay / locked["header"]).write_bytes(b"tampered")
+                with self.assertRaisesRegex(RuntimeError, "changed"):
+                    hip.check_windows_faiss_abi(build, active)
+
+    def test_faiss_abi_checks_actual_mangled_template_references(self):
+        names = [
+            f"??$accum_and_{operation}_tab@MSVC_ABI"
+            for operation in ("store", "add", "finalize")
+        ]
+        caller = "\n".join(f"                 U {name}" for name in names)
+        implementation = "\n".join(f"00000000 T {name}" for name in names)
+        self.assertEqual(
+            hip.faiss_abi_symbols(caller, implementation),
+            {"required": 3, "provided": 3, "missing": 0},
+        )
+        with self.assertRaisesRegex(
+            RuntimeError, "unresolved template symbols"
+        ):
+            hip.faiss_abi_symbols(
+                caller, implementation.replace(names[0], names[0] + "_wrong")
+            )
+        with self.assertRaisesRegex(
+            RuntimeError, "unresolved template symbols"
+        ):
+            hip.faiss_abi_symbols("", implementation)
 
     def test_licenses_skip_only_the_known_empty_zstd_placeholder(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -551,6 +621,12 @@ class HipReleaseTests(unittest.TestCase):
                             "AVX512_SPR",
                         )
                     },
+                    windowsHipFaissAbiOverlay=hip.FAISS_ABI,
+                    windowsHipFaissSymbols={
+                        "required": 16,
+                        "provided": 24,
+                        "missing": 0,
+                    },
                 )
             else:
                 info["linuxOpenMPRuntime"] = {
@@ -652,3 +728,17 @@ class HipReleaseTests(unittest.TestCase):
                 RuntimeError, "lacks locked HIP runtime support data"
             ):
                 self.validate(root)
+
+    def test_release_rejects_missing_faiss_abi_evidence(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            self.make(root)
+            file = root / "windows/runtime.manifest.json"
+            info = json.loads(file.read_text(encoding="utf8"))
+            info.pop("windowsHipFaissAbiOverlay")
+            with self.assertRaisesRegex(RuntimeError, "declaration overlay"):
+                hip.check_metadata(info, "windows")
+            info["windowsHipFaissAbiOverlay"] = hip.FAISS_ABI
+            info["windowsHipFaissSymbols"]["missing"] = 1
+            with self.assertRaisesRegex(RuntimeError, "template symbol audit"):
+                hip.check_metadata(info, "windows")

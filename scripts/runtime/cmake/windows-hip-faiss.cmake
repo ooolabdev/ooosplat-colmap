@@ -62,6 +62,43 @@ function(ooosplat_faiss_windows_hip_flags)
   # Baseline files must not auto-vectorize into a higher dispatch level.
   # These are the upstream FAISS GNU frontend DD baseline flags.
   target_compile_options(faiss PRIVATE -mpopcnt -msse4 -mno-avx -mno-avx2)
+
+  # AMD Clang's MSVC ABI distinguishes the top-level pointer const in
+  # these template declarations from the qualifiers in their definitions.
+  # Match the definitions using a generated declaration-only header, not
+  # an edit to the verified FAISS source tree or to any implementation.
+  set(header "impl/approx_topk/rq_beam_search_tab.h")
+  set(original "${source_dir}/${header}")
+  file(SHA256 "${original}" original_sha)
+  if(NOT original_sha STREQUAL OOOSPLAT_FAISS_ABI_SOURCE_SHA256)
+    message(FATAL_ERROR "FAISS template declaration header changed; review the ABI overlay")
+  endif()
+  file(READ "${original}" declarations)
+  string(REGEX MATCHALL "\\* __restrict" replacements "${declarations}")
+  list(LENGTH replacements count)
+  if(NOT count EQUAL OOOSPLAT_FAISS_ABI_REPLACEMENTS)
+    message(FATAL_ERROR "Unexpected FAISS ABI declaration count: ${count}")
+  endif()
+  string(REPLACE "* __restrict" "* const __restrict" declarations "${declarations}")
+  set(overlay_root "${CMAKE_BINARY_DIR}/faiss-abi")
+  set(overlay "${overlay_root}/faiss/${header}")
+  file(MAKE_DIRECTORY "${overlay_root}/faiss/impl/approx_topk")
+  file(CONFIGURE OUTPUT "${overlay}" CONTENT "${declarations}" @ONLY NEWLINE_STYLE LF)
+  file(SHA256 "${overlay}" overlay_sha)
+  if(NOT overlay_sha STREQUAL OOOSPLAT_FAISS_ABI_OVERLAY_SHA256)
+    message(FATAL_ERROR "Unexpected FAISS ABI overlay identity")
+  endif()
+  foreach(source IN ITEMS impl/residual_quantizer_encode_steps.cpp impl/approx_topk/avx2.cpp)
+    # Source-level include directories precede target includes in Ninja.
+    get_source_file_property(includes "${source_dir}/${source}" TARGET_DIRECTORY faiss INCLUDE_DIRECTORIES)
+    if(NOT includes)
+      set(includes "")
+    endif()
+    list(PREPEND includes "${overlay_root}")
+    set_property(SOURCE "${source_dir}/${source}" TARGET_DIRECTORY faiss
+      PROPERTY INCLUDE_DIRECTORIES "${includes}")
+  endforeach()
+  message(STATUS "FAISS: verified declaration-only MSVC ABI overlay (${count} qualifiers)")
   message(STATUS "FAISS: retained AVX2, AVX512, VPOPCNT and SPR with GNU Clang SIMD flags")
 endfunction()
 

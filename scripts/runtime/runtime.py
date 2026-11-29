@@ -1371,6 +1371,8 @@ class Build:
         )
         self.execute([self.tool("cmake"), "--install", self.build], "install")
         if self.backend == "hip":
+            if self.platform == "windows":
+                hip.audit_windows_faiss_symbols(self)
             hip.audit_device_images(self)
         require(
             not git(

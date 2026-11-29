@@ -49,6 +49,20 @@ LINUX_RUNTIME_FILES = (
     "libhsa-amd-aqlprofile64.so.1",
 )
 
+# FAISS 1.15.1: the Windows Clang/MSVC ABI mangles top-level pointer const
+# differently in these template declarations and their existing definitions.
+# Pin both exact headers so a dependency update requires an explicit review.
+FAISS_ABI = {
+    "header": "faiss/impl/approx_topk/rq_beam_search_tab.h",
+    "originalSha256": "77b2ee87fa8d4fae858ec830a92ce0fafcc6af212801dac65063fa6335349cdd",
+    "overlaySha256": "03c9293584b1708a175257ed23d9d6317a6a99112c9909c8d4a72c055b72428a",
+    "declarationQualifiers": 14,
+    "translationUnits": [
+        "faiss/impl/residual_quantizer_encode_steps.cpp",
+        "faiss/impl/approx_topk/avx2.cpp",
+    ],
+}
+
 
 def site(root):
     return Path(root) / "hip"
@@ -342,6 +356,21 @@ def check_metadata(info, platform):
             set(simd) == {"AVX2", "AVX512", "AVX512_VPOPCNT", "AVX512_SPR"}
             and all(type(v) is int and v > 0 for v in simd.values()),
             "Missing actual Windows FAISS dynamic SIMD audit",
+        )
+        abi = info.get("windowsHipFaissAbiOverlay", {})
+        require(
+            abi == FAISS_ABI,
+            "Missing verified FAISS ABI declaration overlay",
+        )
+        symbols = info.get("windowsHipFaissSymbols", {})
+        needed = symbols.get("required", 0)
+        available = symbols.get("provided", 0)
+        require(
+            type(needed) is int
+            and type(available) is int
+            and available >= needed > 0
+            and symbols.get("missing") == 0,
+            "Missing verified FAISS ABI template symbol audit",
         )
     else:
         omp = info.get("linuxOpenMPRuntime", {})
@@ -1050,7 +1079,15 @@ def windows_faiss_flags(build):
         "sha256": sha256(source),
         "dispatch": "dd",
     }
-    return ["-DCMAKE_PROJECT_faiss_INCLUDE:FILEPATH=" + str(target)]
+    return [
+        "-DCMAKE_PROJECT_faiss_INCLUDE:FILEPATH=" + str(target),
+        "-DOOOSPLAT_FAISS_ABI_SOURCE_SHA256:STRING="
+        + FAISS_ABI["originalSha256"],
+        "-DOOOSPLAT_FAISS_ABI_OVERLAY_SHA256:STRING="
+        + FAISS_ABI["overlaySha256"],
+        "-DOOOSPLAT_FAISS_ABI_REPLACEMENTS:STRING="
+        + str(FAISS_ABI["declarationQualifiers"]),
+    ]
 
 
 def check_windows_faiss(build, commands):
@@ -1094,6 +1131,113 @@ def check_windows_faiss(build, commands):
         audited[group] = audited.get(group, 0) + 1
     require(set(audited) == groups, "FAISS SIMD dispatch group was lost")
     build.state["windowsHipFaissSimd"] = audited
+    check_windows_faiss_abi(build, active)
+
+
+def check_windows_faiss_abi(build, active):
+    source = build.build / "_deps/faiss-src"
+    overlay = build.build / "faiss-abi"
+    original_header = source / FAISS_ABI["header"]
+    overlay_header = overlay / FAISS_ABI["header"]
+    require(
+        original_header.is_file()
+        and overlay_header.is_file()
+        and sha256(original_header) == FAISS_ABI["originalSha256"]
+        and sha256(overlay_header) == FAISS_ABI["overlaySha256"],
+        "Missing or changed FAISS ABI declaration header",
+    )
+    original = original_header.read_bytes()
+    require(
+        original.count(b"* __restrict") == FAISS_ABI["declarationQualifiers"]
+        and original.replace(b"* __restrict", b"* const __restrict")
+        == overlay_header.read_bytes(),
+        "FAISS ABI overlay changes more than locked declaration qualifiers",
+    )
+    original_include = canonical_path(str(source), "windows")
+    overlay_include = canonical_path(str(overlay), "windows")
+    affected = {
+        canonical_path(str(source / name), "windows")
+        for name in FAISS_ABI["translationUnits"]
+    }
+    require(affected <= active.keys(), "Missing FAISS ABI translation units")
+    for file, command in active.items():
+        includes = [
+            canonical_path(quoted or plain, "windows")
+            for quoted, plain in re.findall(
+                r'(?:^|\s)(?:-I\s*|-isystem\s+)(?:"([^"]+)"|(\S+))', command
+            )
+        ]
+        require(
+            (file in affected) == (overlay_include in includes)
+            and (
+                file not in affected
+                or (
+                    original_include in includes
+                    and includes.index(overlay_include)
+                    < includes.index(original_include)
+                )
+            ),
+            f"Wrong FAISS ABI overlay include scope or precedence: {file}",
+        )
+    build.state["windowsHipFaissAbiOverlay"] = dict(FAISS_ABI)
+
+
+def faiss_abi_symbols(caller, implementation):
+    def parse(output, kind):
+        return {
+            parts[-1]
+            for line in output.splitlines()
+            if len(parts := line.split()) >= 2
+            and parts[-2] == kind
+            and "accum_and_" in parts[-1]
+        }
+
+    required = parse(caller, "U")
+    provided = parse(implementation, "T")
+    require(
+        all(
+            any("accum_and_" + operation + "_tab" in s for s in required)
+            for operation in ("store", "add", "finalize")
+        )
+        and required <= provided,
+        "FAISS ABI unresolved template symbols: "
+        + ", ".join(sorted(required - provided)),
+    )
+    return {"required": len(required), "provided": len(provided), "missing": 0}
+
+
+def audit_windows_faiss_symbols(build):
+    tool = compiler(build.root, "windows").with_name("llvm-nm.exe")
+    require(tool.is_file(), "Missing locked LLVM symbol reader")
+    objects = []
+    for file in FAISS_ABI["translationUnits"]:
+        suffix = "/CMakeFiles/faiss.dir/" + file.removeprefix("faiss/") + ".obj"
+        paths = [
+            path
+            for path in build.build.rglob(Path(file).name + ".obj")
+            if path.as_posix().endswith(suffix)
+        ]
+        require(
+            len(paths) == 1,
+            f"Missing/ambiguous actual FAISS ABI object: {file}",
+        )
+        objects.append(paths[0])
+    build.state["windowsHipFaissSymbols"] = faiss_abi_symbols(
+        build.execute(
+            [tool, "--no-demangle", "--undefined-only", objects[0]],
+            "hip-faiss-abi-caller",
+        ),
+        build.execute(
+            [
+                tool,
+                "--no-demangle",
+                "--defined-only",
+                "--extern-only",
+                objects[1],
+            ],
+            "hip-faiss-abi-implementation",
+        ),
+    )
 
 
 def check_windows_poselib(build, commands):

@@ -21,6 +21,8 @@ Windows 实验配置针对官方锁定 PoseLib CMake 目标移除仅 Unix 目标
 
 FAISS 1.15.1 的 Windows DD 目标原本使用 CL 风格 `/arch` 参数。实验配置保留官方动态分派的 AVX2、AVX512、VPOPCNT 和 SPR 四组，采用该版本官方 GNU/Clang 等价参数，逐个审计实际 SIMD 源文件的编译命令。普通 CPU 代码使用 FAISS GNU DD 的 SSE4/POPCNT 基线，AVX/AVX2 仅在对应分派文件中开启；不禁用离线闭环或降低 SIMD 能力。
 
+该版本 FAISS 的三个内部模板声明与定义的指针顶层 `const` 修饰也存在差异，AMD Clang 的 Windows MSVC ABI 因此生成不同的链接符号。只在构建目录生成声明兼容头（14 处 `* __restrict` 对齐为定义已有的 `* const __restrict`），并锁定原始头和生成头的 SHA-256；仅两个相关翻译单元优先包含它。校验实际包含路径以及编译目标文件的未定义、已定义模板符号完全对应。没有修改 FAISS 原始源码、函数实现或 COLMAP 算法；今后升级该依赖时应重新审核并在上游修复后移除此处理。
+
 Linux 主机代码链接 GCC 12 的 GNU OpenMP (`libgomp`)；构建与收集时明确优先使用该实际 GNU 运行库，防止 ROCm SDK 中同名 LLVM `libomp` 别名覆盖它。包中记录 Ubuntu `libgomp1` 的许可证、版本和实际来源。
 
 ## 驱动与平台条件
