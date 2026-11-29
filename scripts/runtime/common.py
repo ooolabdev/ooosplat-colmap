@@ -314,7 +314,11 @@ def compatible_key(
                 "cuda": lock.get("cuda") if platform != "macos" else None,
                 **(
                     {
-                        "hip": lock["hip"],
+                        "hip": {
+                            k: v
+                            for k, v in lock["hip"].items()
+                            if k != "runtimeSupportFiles"
+                        },
                         "hipArchitectures": lock["architectures"],
                     }
                     if lock.get("gpuBackend") == "hip"

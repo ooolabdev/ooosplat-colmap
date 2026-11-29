@@ -201,6 +201,17 @@ def check_device_data(root, lock, platform, *, packaged):
             )
 
 
+def check_support_data(root, lock, platform, *, packaged):
+    for entry in lock["hip"]["runtimeSupportFiles"][platform]:
+        path = Path(root) / entry["archivePath" if packaged else "sourcePath"]
+        require(
+            path.is_file()
+            and path.stat().st_size == entry["bytes"]
+            and sha256(path) == entry["sha256"],
+            f"Missing or changed ROCm support file: {path.name}",
+        )
+
+
 def check_metadata(info, platform):
     locked = LOCK["hip"]
     require(
@@ -256,6 +267,24 @@ def check_metadata(info, platform):
         info.get("gpuArchitectures") == LOCK["architectures"],
         "Wrong HIP architecture metadata",
     )
+    images = info.get("hipDeviceCode", {})
+    require(
+        set(images) == {"siftObject", "installedExecutable"}
+        and all(
+            set(v) == set(LOCK["architectures"])
+            and all(type(n) is int and n > 0 for n in v.values())
+            for v in images.values()
+        ),
+        "Missing verified compiled HIP device code",
+    )
+    if platform == "windows":
+        omp = info.get("libomp", {})
+        require(
+            all(omp.get(k) == v for k, v in locked["windowsOpenMP"].items())
+            and info.get("hipWindowsAbiProbe")
+            and info.get("hipOpenMPProbe"),
+            "Missing verified Windows Clang/MSVC ABI and OpenMP provenance",
+        )
     require(
         info.get("gpuValidation")
         == {"hipSift": "未验证", "cudaSift": "不适用", "casparBA": "不适用"},
@@ -308,6 +337,7 @@ def prepare_sdk(build):
         )
         archive.unlink()
     check_device_data(sdk_site, LOCK, build.platform, packaged=False)
+    check_support_data(sdk_site, LOCK, build.platform, packaged=False)
     for entry in device_entries(LOCK, build.platform):
         target = prefix(build.root) / device_archive_path(entry)
         target.parent.mkdir(exist_ok=True)
@@ -502,6 +532,49 @@ def check_commands(commands, platform, clang, arches, *, sift=False):
             any(Path(item["file"]).name == "ProgramCU.cu" for item in commands),
             "Missing real SiftGPU HIP kernel compilation",
         )
+
+
+def offload_images(output, arches):
+    images = {}
+    for arch, size in re.findall(
+        r"^hip-amdgcn-amd-amdhsa--(gfx[0-9a-f]+)(?:[^\s]*)\s+.*?#offset=\d+&size=(\d+)",
+        output,
+        re.M,
+    ):
+        size = int(size)
+        require(size > 0, f"Empty HIP device image: {arch}")
+        images[arch] = images.get(arch, 0) + size
+    require(
+        set(images) == set(arches),
+        f"Wrong compiled HIP device images: {sorted(images)}",
+    )
+    return images
+
+
+def audit_device_images(build):
+    tool = compiler(build.root, build.platform).with_name(
+        "llvm-readobj.exe" if build.platform == "windows" else "llvm-readobj"
+    )
+    require(tool.is_file(), "Missing locked LLVM object reader")
+    suffix = ".obj" if build.platform == "windows" else ".o"
+    objects = list(build.build.rglob("ProgramCU.cu" + suffix))
+    require(len(objects) == 1, "Missing/ambiguous actual HIP SIFT object")
+    executable = (
+        build.root
+        / "install/bin"
+        / ("colmap.exe" if build.platform == "windows" else "colmap")
+    )
+    require(executable.is_file(), "Missing installed HIP executable")
+    build.state["hipDeviceCode"] = {
+        name: offload_images(
+            build.execute([tool, "--offloading", path], "hip-device-images"),
+            LOCK["architectures"],
+        )
+        for name, path in (
+            ("siftObject", objects[0]),
+            ("installedExecutable", executable),
+        )
+    }
 
 
 def check_configuration(build):
@@ -917,8 +990,12 @@ def add_license(collector, component, wheel):
         "wheel": locked["wheels"][build.platform][wheel],
     }
     directory = build.root / "downloads/rocm-licenses" / component
+    version = locked["components"].get(component)
     if component in locked["sysdeps"]:
         entry = locked["sysdeps"][component]
+        match = re.search(r"-(\d+(?:\.\d+)+)\.tar\.", entry["url"])
+        require(match, f"Missing private dependency version: {component}")
+        version = match.group(1)
         archive = checked_download(entry, directory)
         texts = []
         with tarfile.open(archive) as container:
@@ -958,10 +1035,42 @@ def add_license(collector, component, wheel):
             and re.search("license|notice|copyright", p.name, re.I)
         ]
         require(texts, f"Missing SDK license for {component}")
+    if version is None:
+        sdk = prefix(build.root)
+        package = {
+            "comgr": "amd_comgr",
+            "hsa": "hsa-runtime64",
+            "kpack": "rocm_kpack",
+        }.get(component, component)
+        configs = list(
+            (sdk / "lib/cmake" / package).glob("*config-version.cmake")
+        )
+        versions = {
+            m.group(1)
+            for p in configs
+            if (
+                m := re.search(
+                    r'set\(PACKAGE_VERSION "([\d.]+)"\)', p.read_text()
+                )
+            )
+        }
+        if len(versions) == 1:
+            version = versions.pop()
+        else:
+            modules = [
+                p.name
+                for p in (sdk / "share/modulefiles" / package).glob("*")
+                if re.fullmatch(r"\d+(?:\.\d+)+", p.name)
+            ]
+            version = (
+                modules[0]
+                if len(modules) == 1
+                else "ROCm SDK " + locked["release"]
+            )
     collector.license(
         name,
         texts,
-        locked["components"].get(component, locked["release"]),
+        version,
         sources,
     )
     return name
@@ -1000,20 +1109,18 @@ def collect_runtime(collector):
         shutil.copy2(site(build.root) / entry["path"], target)
         collector.components[rand]["runtimeFiles"].append(relative)
     check_device_data(collector.root, LOCK, build.platform, packaged=True)
+    check_support_data(site(build.root), LOCK, build.platform, packaged=False)
+    for entry in LOCK["hip"]["runtimeSupportFiles"][build.platform]:
+        relative = entry["archivePath"]
+        target = collector.root / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(site(build.root) / entry["sourcePath"], target)
+        component = add_license(collector, entry["component"], "core")
+        collector.components[component]["runtimeFiles"].append(relative)
+    check_support_data(collector.root, LOCK, build.platform, packaged=True)
     if build.platform == "windows":
         collector.external[WINDOWS_DRIVER_RUNTIME] = WINDOWS_DRIVER_REQUIREMENT
     else:
         collector.external["AMD amdgpu kernel driver and /dev/kfd"] = (
             "External AMD GPU execution prerequisite"
         )
-        data = (
-            site(build.root)
-            / "_rocm_sdk_core/lib/rocm_sysdeps/share/libdrm/amdgpu.ids"
-        )
-        require(data.is_file(), "Missing AMD ASIC identification table")
-        relative = "lib/rocm_sysdeps/share/libdrm/amdgpu.ids"
-        target = collector.root / relative
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(data, target)
-        component = add_license(collector, "libdrm", "core")
-        collector.components[component]["runtimeFiles"].append(relative)

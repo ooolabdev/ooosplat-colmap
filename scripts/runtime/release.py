@@ -116,6 +116,13 @@ def check_archive_checksums(container, files):
                 and lengths.get(name) == entry["bytes"],
                 f"Release archive lacks locked HIP device data: {name}",
             )
+        for entry in LOCK["hip"]["runtimeSupportFiles"][platform]:
+            name = entry["archivePath"]
+            require(
+                hashes.get(name) == entry["sha256"]
+                and lengths.get(name) == entry["bytes"],
+                f"Release archive lacks locked HIP runtime support data: {name}",
+            )
 
 
 def archive_metadata(archive):

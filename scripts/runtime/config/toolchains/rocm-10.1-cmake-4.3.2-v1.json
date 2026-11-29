@@ -536,6 +536,26 @@
         "url": "https://github.com/llvm/llvm-project/releases/download/llvmorg-20.1.8/cmake-20.1.8.src.tar.xz",
         "sha256": "3319203cfd1172bbac50f06fa68e318af84dcb5d65353310c0586354069d6634"
       }
+    },
+    "runtimeSupportFiles": {
+      "windows": [
+        {
+          "sourcePath": "_rocm_sdk_core/bin/AMD.ROCM.Comgr.MANIFEST",
+          "archivePath": "bin/AMD.ROCM.Comgr.MANIFEST",
+          "component": "comgr",
+          "bytes": 357,
+          "sha256": "b7a481314ced91c23f4a629eec544929cfd67a8d8628c2bfc90ffb382f404b5b"
+        }
+      ],
+      "linux": [
+        {
+          "sourcePath": "_rocm_sdk_core/lib/rocm_sysdeps/share/libdrm/amdgpu.ids",
+          "archivePath": "lib/rocm_sysdeps/share/libdrm/amdgpu.ids",
+          "component": "libdrm",
+          "bytes": 25762,
+          "sha256": "540cb1423221d31cf77c65c21176bff22913aa5733df1543d27a9de314237259"
+        }
+      ]
     }
   }
 }

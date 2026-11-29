@@ -176,6 +176,36 @@ class HipProfileTests(unittest.TestCase):
             self.assertTrue(hip.external_driver("AMDhip64_7.DLL", "windows"))
             self.assertFalse(hip.external_driver("libamdhip64.so.7", "linux"))
 
+    def test_compiled_device_images_require_nonempty_all_architectures(self):
+        rows = [
+            f"hip-amdgcn-amd-amdhsa--{arch}\tfile://probe.obj#offset=100&size=123"
+            for arch in self.lock["architectures"]
+        ]
+        self.assertEqual(
+            set(
+                hip.offload_images("\n".join(rows), self.lock["architectures"])
+            ),
+            set(self.lock["architectures"]),
+        )
+        for output in (
+            "\n".join(rows[:-1]),
+            "\n".join(rows).replace("size=123", "size=0", 1),
+        ):
+            with self.assertRaises(RuntimeError):
+                hip.offload_images(output, self.lock["architectures"])
+
+    def test_packaging_only_support_files_do_not_invalidate_dependency_cache(
+        self,
+    ):
+        old = copy.deepcopy(self.lock)
+        old["hip"].pop("runtimeSupportFiles")
+        self.assertEqual(
+            compatible_key("windows", {}, {}, "x64-windows-release", lock=old),
+            compatible_key(
+                "windows", {}, {}, "x64-windows-release", lock=self.lock
+            ),
+        )
+
 
 class HipReleaseTests(unittest.TestCase):
     def setUp(self):
@@ -194,6 +224,11 @@ class HipReleaseTests(unittest.TestCase):
                     sha256=hashlib.sha256(self.device).hexdigest(),
                     bytes=len(self.device),
                 )
+            for entry in self.lock["hip"]["runtimeSupportFiles"][platform]:
+                entry.update(
+                    sha256=hashlib.sha256(self.device).hexdigest(),
+                    bytes=len(self.device),
+                )
         for target, value in (
             ("release.PROFILE", self.profile),
             ("release.LOCK", self.lock),
@@ -203,7 +238,7 @@ class HipReleaseTests(unittest.TestCase):
             mock.start()
             self.addCleanup(mock.stop)
 
-    def make(self, root, missing_device=False):
+    def make(self, root, missing_device=False, missing_support=False):
         for platform in self.profile.platforms:
             acceptance = {
                 "passed": True,
@@ -260,6 +295,10 @@ class HipReleaseTests(unittest.TestCase):
                     "vocabTreeMatching": True,
                 },
                 "gpuArchitectures": self.lock["architectures"],
+                "hipDeviceCode": {
+                    name: {arch: 123 for arch in self.lock["architectures"]}
+                    for name in ("siftObject", "installedExecutable")
+                },
                 "cmakeConfiguration": {
                     "CMAKE_HIP_ARCHITECTURES": ";".join(
                         self.lock["architectures"]
@@ -277,6 +316,12 @@ class HipReleaseTests(unittest.TestCase):
                 "openImageIOPatch": patch_identity(platform, self.profile),
                 "cpuValidation": acceptance,
             }
+            if platform == "windows":
+                info.update(
+                    libomp=sdk["windowsOpenMP"],
+                    hipWindowsAbiProbe="linked",
+                    hipOpenMPProbe="executed",
+                )
             metadata = json.dumps(info).encode()
             files = {
                 "BUILD-INFO.json": metadata,
@@ -287,6 +332,9 @@ class HipReleaseTests(unittest.TestCase):
             }
             for entry in hip.device_entries(self.lock, platform):
                 files[hip.device_archive_path(entry)] = self.device
+            for entry in self.lock["hip"]["runtimeSupportFiles"][platform]:
+                if not (missing_support and platform == "windows"):
+                    files[entry["archivePath"]] = self.device
             if missing_device and platform == "windows":
                 files.pop(
                     hip.device_archive_path(
@@ -358,5 +406,14 @@ class HipReleaseTests(unittest.TestCase):
             self.make(root, missing_device=True)
             with self.assertRaisesRegex(
                 RuntimeError, "lacks locked HIP device data"
+            ):
+                self.validate(root)
+
+    def test_missing_dynamic_manifest_even_with_new_checksums(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            self.make(root, missing_support=True)
+            with self.assertRaisesRegex(
+                RuntimeError, "lacks locked HIP runtime support data"
             ):
                 self.validate(root)

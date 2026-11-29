@@ -483,6 +483,7 @@ def validate_hip_lock(toolchain):
             "identities",
             "sysdeps",
             "windowsOpenMP",
+            "runtimeSupportFiles",
         },
         "Invalid HIP SDK lock",
     )
@@ -521,6 +522,36 @@ def validate_hip_lock(toolchain):
         == {"windows", "linux"},
         "HIP SDK must have two platform locks",
     )
+    require(
+        set(hip["runtimeSupportFiles"]) == {"windows", "linux"},
+        "Missing ROCm runtime support files",
+    )
+    for platform, entries in hip["runtimeSupportFiles"].items():
+        expected = {
+            "windows": (
+                "_rocm_sdk_core/bin/AMD.ROCM.Comgr.MANIFEST",
+                "bin/AMD.ROCM.Comgr.MANIFEST",
+                "comgr",
+            ),
+            "linux": (
+                "_rocm_sdk_core/lib/rocm_sysdeps/share/libdrm/amdgpu.ids",
+                "lib/rocm_sysdeps/share/libdrm/amdgpu.ids",
+                "libdrm",
+            ),
+        }[platform]
+        require(
+            len(entries) == 1
+            and tuple(
+                entries[0][k]
+                for k in ("sourcePath", "archivePath", "component")
+            )
+            == expected,
+            "Missing or unsafe ROCm runtime support path",
+        )
+        hash_value(
+            entries[0]["sha256"], 64, "ROCm runtime support file SHA-256"
+        )
+        integer(entries[0]["bytes"], 1, "ROCm runtime support file size")
     index = "https://stable.repo.amd.com/rocm/core/whl-next/"
     validate_hip_download(
         hip["manager"], index + f"rocm/rocm-{hip['release']}.tar.gz"

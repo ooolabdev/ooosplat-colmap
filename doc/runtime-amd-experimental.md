@@ -25,9 +25,9 @@ SDK 使用 AMD 官方 [TheRock wheel 仓库](https://stable.repo.amd.com/rocm/co
 
 ## 构建、验收与独立发布
 
-在 [COLMAP runtime build](https://github.com/ooolabdev/ooosplat-colmap/actions/workflows/runtime-build.yml) 的 **Run workflow** 选择 `main`、`profile=4.3.0.dev0-66c958b2-hip-experimental.1`、`platform=all`。普通 push 不运行完整构建。Windows/Linux 各自独立执行，短目录默认 `D:/h`、`/tmp/h`，缓存与稳定 CUDA 配置隔离。GPU-less 预检实际编译并链接全部 AMD 目标；之后审计真实 COLMAP HIP 编译命令、编译器与架构。未命中 GPU 编译缓存时使用经过验证的原生编译，仍记录 host 编译缓存命中和全部统计。
+在 [COLMAP runtime build](https://github.com/ooolabdev/ooosplat-colmap/actions/workflows/runtime-build.yml) 的 **Run workflow** 选择 `main`、`profile=4.3.0.dev0-66c958b2-hip-experimental.1`、`platform=all`。普通 push 不运行完整构建。Windows/Linux 各自独立执行，短目录默认 `D:/h`、`/tmp/h`，缓存与稳定 CUDA 配置隔离。GPU-less 预检实际编译并链接全部 AMD 目标；之后审计真实 COLMAP HIP 编译命令、编译器与架构，在实际 `ProgramCU.cu` 对象及安装的可执行文件中读取非空设备代码索引。未命中 GPU 编译缓存时使用经过验证的原生编译，仍记录 host 编译缓存命中和全部统计。
 
-运行包通过完整 CPU、焦距 XMP、JPEG/PNG、中文空格路径、独立 alpha 蒙版、离线词汇树闭环、稀疏重建及 CPU Ceres 的 stage 和重新解压验收才上传。Windows 为 ZIP，Linux 为 tar.xz，布局与 [稳定包](runtime-distribution.md) 一致，额外保留根目录隐藏的 `.kpack/`（锁定各架构 rocRAND device archive）。请整体移动归档解压目录，包含隐藏 `.kpack/`、`bin`、`lib` 与 `licenses/`。许可证、组件来源、归档 SHA-256 及真实构建元数据见相邻清单。
+运行包通过完整 CPU、焦距 XMP、JPEG/PNG、中文空格路径、独立 alpha 蒙版、离线词汇树闭环、稀疏重建及 CPU Ceres 的 stage 和重新解压验收才上传。Windows 为 ZIP，Linux 为 tar.xz，布局与 [稳定包](runtime-distribution.md) 一致，额外保留根目录隐藏的 `.kpack/`（锁定各架构 rocRAND device archive）、Windows AMD COMGR 动态加载清单及 Linux ASIC 数据。请整体移动归档解压目录，包含隐藏 `.kpack/`、`bin`、`lib` 与 `licenses/`。许可证、组件来源、归档 SHA-256 及真实构建元数据见相邻清单。
 
 首次运行可从成功 Actions 的 Artifact 下载。公开预发行版必须另行手动运行 [COLMAP runtime release](https://github.com/ooolabdev/ooosplat-colmap/actions/workflows/runtime-release.yml)，选上述 profile、同一次双平台成功运行编号、attempt，修订号留空或 `1`，默认 `publish=false` 仅校验。明确选择 `publish=true` 后，才创建 `colmap-4.3.0.dev0-66c958b2-hip-experimental.1` 的 pre-release；不会是 Latest，不覆盖任何已有标签或资产，也不重新编译。未发布之前不存在公开下载链接。
 

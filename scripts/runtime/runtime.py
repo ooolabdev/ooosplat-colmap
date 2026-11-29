@@ -963,7 +963,14 @@ class Build:
         self.state["openImageIOPatch"] = oiio_patch_identity(self.platform)
         inventory = {
             "vcpkg": status,
-            "libomp": self.state.get("libomp"),
+            # The exact source/ABI/compiler identify OpenMP for object-cache
+            # compatibility. A PE timestamp/PDB GUID must not break reuse;
+            # its actual binary digest is still retained in BUILD-INFO.
+            "libomp": (
+                {k: v for k, v in self.state["libomp"].items() if k != "sha256"}
+                if self.backend == "hip" and self.platform == "windows"
+                else self.state.get("libomp")
+            ),
             "homebrewBuildTools": self.state.get("homebrewBuildTools"),
             "colmapCmakeOptions": sorted(
                 ADAPTER.cmake_flags(LOCK, self.platform)
@@ -1302,6 +1309,8 @@ class Build:
             self.platform,
         )
         self.execute([self.tool("cmake"), "--install", self.build], "install")
+        if self.backend == "hip":
+            hip.audit_device_images(self)
         require(
             not git(
                 self.source, "status", "--porcelain", "--untracked-files=no"

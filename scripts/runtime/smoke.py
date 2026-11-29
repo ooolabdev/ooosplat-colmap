@@ -183,6 +183,7 @@ def inspect_package(root, platform):
         PROFILE.check_identity(info)
         hip.check_metadata(info, platform)
         hip.check_device_data(root, LOCK, platform, packaged=True)
+        hip.check_support_data(root, LOCK, platform, packaged=True)
     check_oiio_provenance(info, platform)
     require(
         info.get("offlineVocabulary") == LOCK["offlineVocabulary"],
@@ -249,6 +250,13 @@ def inspect_package(root, platform):
                 for entry in hip.device_entries(LOCK, platform)
             ),
             "ROCm device data lacks license provenance",
+        )
+        require(
+            all(
+                entry["archivePath"] in covered
+                for entry in LOCK["hip"]["runtimeSupportFiles"][platform]
+            ),
+            "ROCm runtime support files lack license provenance",
         )
         if platform == "windows":
             require(
