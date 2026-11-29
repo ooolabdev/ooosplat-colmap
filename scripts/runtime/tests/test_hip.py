@@ -11,6 +11,7 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -223,6 +224,33 @@ class HipProfileTests(unittest.TestCase):
             )
         with self.assertRaisesRegex(RuntimeError, "ambiguous"):
             final_link_command([entry, entry], "windows")
+
+    def test_poselib_build_option_audit_rejects_pic_and_tampering(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            hook = root / "windows-hip-poselib.cmake"
+            hook.write_text("# fixture\n")
+            build = SimpleNamespace(
+                state={
+                    "windowsHipPoseLibCompatibility": {
+                        "path": str(hook),
+                        "sha256": sha256(hook),
+                    }
+                }
+            )
+            command = {
+                "file": "D:/h/b/_deps/poselib-src/PoseLib/solvers/gp3p.cc",
+                "command": "clang++ -O3 -Wall -c gp3p.cc",
+            }
+            hip.check_windows_poselib(build, [command])
+            with self.assertRaisesRegex(RuntimeError, "incompatible"):
+                hip.check_windows_poselib(
+                    build,
+                    [{**command, "command": command["command"] + " -fPIC"}],
+                )
+            hook.write_text("# changed\n")
+            with self.assertRaisesRegex(RuntimeError, "changed"):
+                hip.check_windows_poselib(build, [command])
 
 
 class HipReleaseTests(unittest.TestCase):

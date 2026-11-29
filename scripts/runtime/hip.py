@@ -11,6 +11,7 @@ import zipfile
 from pathlib import Path
 
 from common import (
+    HERE,
     LOCK,
     canonical_path,
     check_paths,
@@ -664,6 +665,17 @@ def check_configuration(build):
                 == canonical_path(str(expected), build.platform),
                 "Wrong actual Windows OpenMP library",
             )
+        if "windowsHipPoseLibCompatibility" in build.state:
+            hook = build.state["windowsHipPoseLibCompatibility"]
+            require(
+                canonical_path(
+                    cache.get("CMAKE_PROJECT_PoseLib_INCLUDE", ""),
+                    build.platform,
+                )
+                == canonical_path(hook["path"], build.platform)
+                and cache.get("WERROR") == "OFF",
+                "Wrong actual Windows PoseLib compatibility configuration",
+            )
 
 
 def preflight(build):
@@ -924,6 +936,44 @@ def windows_openmp_flags(build):
         "-DOpenMP_C_INCLUDE_DIR=" + str(omp / "include"),
         "-DOpenMP_CXX_INCLUDE_DIR=" + str(omp / "include"),
     ]
+
+
+def windows_poselib_flags(build):
+    source = HERE / "cmake/windows-hip-poselib.cmake"
+    target = build.root / "tools/windows-hip-poselib.cmake"
+    shutil.copy2(source, target)
+    build.state["windowsHipPoseLibCompatibility"] = {
+        "path": str(target),
+        "sha256": sha256(source),
+        "removedOption": "-fPIC",
+        "WERROR": False,
+    }
+    return [
+        "-DCMAKE_PROJECT_PoseLib_INCLUDE:FILEPATH=" + str(target),
+        "-DWERROR=OFF",
+    ]
+
+
+def check_windows_poselib(build, commands):
+    compatibility = build.state["windowsHipPoseLibCompatibility"]
+    require(
+        sha256(compatibility["path"]) == compatibility["sha256"],
+        "PoseLib compatibility hook changed",
+    )
+    matches = [
+        c["command"]
+        for c in commands
+        if "/poselib-src/" in c["file"].replace("\\", "/")
+        and Path(c["file"]).suffix in (".cc", ".cpp", ".cxx")
+    ]
+    require(
+        matches
+        and all(
+            not re.search(r"(?:^|\s)-(?:fPIC|Werror|Wfatal-errors)(?:\s|$)", c)
+            for c in matches
+        ),
+        "Actual PoseLib compile command still has incompatible Windows Clang flags",
+    )
 
 
 def sdk_candidates(build):

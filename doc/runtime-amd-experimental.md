@@ -17,6 +17,8 @@
 
 SDK 使用 AMD 官方 [TheRock wheel 仓库](https://stable.repo.amd.com/rocm/core/whl-next/)。锁文件记录实际归档 SHA-256、TheRock/ROCm 源码提交、组件与设备代码身份。Windows 用同一 AMD Clang GNU frontend 编译 C、C++ 和 HIP（x64 MSVC ABI），保留 VS2022 v143 和 Windows SDK 构建 vcpkg 依赖；预检将 MSVC `/MD` 生成的 C++ 对象与 HIP 程序实际链接。CMake 原生 HIP 不允许 Windows 工程把 MSVC 与 Clang 混合用作语言编译器。Windows 实验版关闭 IPO 避免原生 HIP/Clang 的 LTO 兼容问题，保持正常 Release 优化；不影响稳定版。Windows OpenMP 使用锁定 LLVM 20.1.8 源码构建的运行库，不分发 VS `debug_nonredist` 中的 LLVM OpenMP DLL。Linux host 仍用 GCC/G++ 12，HIP 使用 AMD Clang。
 
+Windows 实验配置针对官方锁定 PoseLib CMake 目标移除仅 Unix 目标需要的 `-fPIC`（Windows MSVC ABI 的 Clang 明确不支持该开关），并通过 PoseLib 原有 `WERROR=OFF` 保留警告但不将其升为错误。构建脚本在生成的真实编译命令中验证这一调整；COLMAP 和 PoseLib 算法源码、依赖源码 SHA 均不改变。
+
 ## 驱动与平台条件
 
 - Windows 依据 [AMD ROCm 10.1 发布说明与支持范围](https://rocm.docs.amd.com/en/docs-10.1.0/about/release-notes.html)，目标为 Windows 11 25H2、相应 AMD GPU 驱动 26.10.41.05 或符合该版本兼容要求的驱动。依据 [AMD Windows 应用部署指引](https://rocm.docs.amd.com/projects/install-on-windows/en/docs-7.2/conceptual/deployment-guidelines.html)，驱动提供 `amdhip64_7.dll`，不随应用重复分发，因此 **Windows HIP 包即使选择 CPU SIFT 也需要可加载的兼容 HIP 驱动运行时**。没有该运行时请使用稳定包的 CPU 模式。无需安装完整 HIP SDK。

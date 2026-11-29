@@ -1111,6 +1111,7 @@ class Build:
                 ]
             else:
                 flags += hip.windows_openmp_flags(self)
+                flags += hip.windows_poselib_flags(self)
         self.execute(
             [cmake, "-S", self.source, "-B", self.build, *flags], "configure"
         )
@@ -1224,6 +1225,8 @@ class Build:
                     LOCK["architectures"],
                     sift=True,
                 )
+            if self.platform == "windows":
+                hip.check_windows_poselib(self, compilations)
         for language in ("C", "CXX") + (
             ("CUDA",) if self.backend == "cuda" else ()
         ):
@@ -1270,6 +1273,17 @@ class Build:
                 )
             )
             or k == "OpenImageIO_DIR"
+            or (
+                self.backend == "hip"
+                and k
+                in (
+                    "IPO_ENABLED",
+                    "WERROR",
+                    "CMAKE_PROJECT_PoseLib_INCLUDE",
+                    "OpenMP_omp_LIBRARY",
+                    "CMAKE_MSVC_RUNTIME_LIBRARY",
+                )
+            )
         }
         link_commands = final_link_command(actual, self.platform)
         (self.logs / "actual-link-command.log").write_text(
