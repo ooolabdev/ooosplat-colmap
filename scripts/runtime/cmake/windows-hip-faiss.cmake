@@ -1,0 +1,68 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# FAISS 1.15.1 chooses CL-style /arch options solely from WIN32. The
+# Windows HIP profile uses AMD's GNU-style Clang/MSVC ABI. Retain FAISS's
+# official dynamic-dispatch source groups and the corresponding GNU SIMD
+# flags, without changing its algorithms or reducing the dispatch levels.
+if(NOT WIN32 OR NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang"
+   OR NOT CMAKE_CXX_SIMULATE_ID STREQUAL "MSVC"
+   OR NOT CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "GNU"
+   OR NOT PROJECT_NAME STREQUAL "faiss")
+  message(FATAL_ERROR "Windows HIP FAISS hook used in the wrong project/toolchain")
+endif()
+
+function(ooosplat_faiss_windows_hip_flags)
+  if(NOT TARGET faiss)
+    message(FATAL_ERROR "FAISS target disappeared; review the Windows HIP hook")
+  endif()
+  get_target_property(source_dir faiss SOURCE_DIR)
+  get_directory_property(level DIRECTORY "${source_dir}" DEFINITION FAISS_OPT_LEVEL)
+  get_target_property(definitions faiss COMPILE_DEFINITIONS)
+  if(NOT level STREQUAL "dd" OR NOT "FAISS_ENABLE_DD" IN_LIST definitions)
+    message(FATAL_ERROR "FAISS must retain its dynamic SIMD dispatch")
+  endif()
+  set(avx2 -mavx2 -mfma -mf16c -mpopcnt)
+  set(avx512 -mavx512f -mavx512cd -mavx512vl -mavx512dq -mavx512bw -mfma -mf16c -mpopcnt)
+  set(vpopcnt -mavx2 ${avx512} -mavx512vpopcntdq -mavx512bitalg)
+  set(spr ${vpopcnt} -mavx512vnni -mavx512fp16 -mavx512bf16)
+  set(contract "${CMAKE_BINARY_DIR}/ooosplat-faiss-simd-contract.tsv")
+  file(WRITE "${contract}" "")
+  foreach(group IN ITEMS AVX2 AVX512 AVX512_VPOPCNT AVX512_SPR)
+    get_directory_property(sources DIRECTORY "${source_dir}" DEFINITION "FAISS_SIMD_${group}_SRC")
+    if(NOT sources OR NOT "COMPILE_SIMD_${group}" IN_LIST definitions)
+      message(FATAL_ERROR "FAISS SIMD group ${group} changed; review the compatibility hook")
+    endif()
+    if(group STREQUAL "AVX2")
+      set(old "/arch:AVX2")
+      set(new ${avx2})
+    elseif(group STREQUAL "AVX512")
+      set(old "/arch:AVX512")
+      set(new ${avx512})
+    elseif(group STREQUAL "AVX512_VPOPCNT")
+      set(old "/arch:AVX512")
+      set(new ${vpopcnt})
+    else()
+      set(old "/arch:AVX512")
+      set(new ${spr})
+    endif()
+    foreach(source IN LISTS sources)
+      get_filename_component(absolute "${source_dir}/${source}" ABSOLUTE)
+      get_source_file_property(options "${absolute}" TARGET_DIRECTORY faiss COMPILE_OPTIONS)
+      if(NOT options STREQUAL old)
+        message(FATAL_ERROR "Unexpected FAISS SIMD flags for ${source}: ${options}")
+      endif()
+      set_source_files_properties("${absolute}" TARGET_DIRECTORY faiss PROPERTIES COMPILE_OPTIONS "${new}")
+      file(APPEND "${contract}" "${absolute}\t${group}\t${new}\n")
+    endforeach()
+  endforeach()
+  get_target_property(options faiss COMPILE_OPTIONS)
+  if(options)
+    list(REMOVE_ITEM options "/bigobj")
+    set_property(TARGET faiss PROPERTY COMPILE_OPTIONS "${options}")
+  endif()
+  # Baseline files must not auto-vectorize into a higher dispatch level.
+  # These are the upstream FAISS GNU frontend DD baseline flags.
+  target_compile_options(faiss PRIVATE -mpopcnt -msse4 -mno-avx -mno-avx2)
+  message(STATUS "FAISS: retained AVX2, AVX512, VPOPCNT and SPR with GNU Clang SIMD flags")
+endfunction()
+
+cmake_language(DEFER CALL ooosplat_faiss_windows_hip_flags)

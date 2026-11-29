@@ -337,6 +337,12 @@ def check_metadata(info, platform):
             and info.get("hipOpenMPProbe"),
             "Missing verified Windows Clang/MSVC ABI and OpenMP provenance",
         )
+        simd = info.get("windowsHipFaissSimd", {})
+        require(
+            set(simd) == {"AVX2", "AVX512", "AVX512_VPOPCNT", "AVX512_SPR"}
+            and all(type(v) is int and v > 0 for v in simd.values()),
+            "Missing actual Windows FAISS dynamic SIMD audit",
+        )
     else:
         omp = info.get("linuxOpenMPRuntime", {})
         require(
@@ -748,6 +754,15 @@ def check_configuration(build):
                 and cache.get("WERROR") == "OFF",
                 "Wrong actual Windows PoseLib compatibility configuration",
             )
+        if "windowsHipFaissCompatibility" in build.state:
+            hook = build.state["windowsHipFaissCompatibility"]
+            require(
+                canonical_path(
+                    cache.get("CMAKE_PROJECT_faiss_INCLUDE", ""), build.platform
+                )
+                == canonical_path(hook["path"], build.platform),
+                "Wrong actual Windows FAISS compatibility configuration",
+            )
 
 
 def preflight(build):
@@ -1026,6 +1041,61 @@ def windows_poselib_flags(build):
     ]
 
 
+def windows_faiss_flags(build):
+    source = HERE / "cmake/windows-hip-faiss.cmake"
+    target = build.root / "tools/windows-hip-faiss.cmake"
+    shutil.copy2(source, target)
+    build.state["windowsHipFaissCompatibility"] = {
+        "path": str(target),
+        "sha256": sha256(source),
+        "dispatch": "dd",
+    }
+    return ["-DCMAKE_PROJECT_faiss_INCLUDE:FILEPATH=" + str(target)]
+
+
+def check_windows_faiss(build, commands):
+    hook = build.state["windowsHipFaissCompatibility"]
+    require(
+        sha256(hook["path"]) == hook["sha256"],
+        "FAISS compatibility hook changed",
+    )
+    contract = build.build / "ooosplat-faiss-simd-contract.tsv"
+    require(contract.is_file(), "Missing actual FAISS SIMD source contract")
+    active = {
+        canonical_path(c["file"], "windows"): c["command"]
+        for c in commands
+        if "/CMakeFiles/faiss.dir/" in c["command"].replace("\\", "/")
+        and "/faiss-src/" in c["file"].replace("\\", "/")
+    }
+    require(active, "Missing active FAISS dynamic dispatch compile rules")
+    groups = {"AVX2", "AVX512", "AVX512_VPOPCNT", "AVX512_SPR"}
+    for command in active.values():
+        require(
+            not re.search(r"(?:^|\s)/(?:arch:|bigobj)", command, re.I)
+            and "FAISS_ENABLE_DD" in command
+            and all("COMPILE_SIMD_" + group in command for group in groups)
+            and "-mno-avx" in command
+            and "-mno-avx2" in command,
+            "Actual FAISS dynamic dispatch flags are incompatible with Windows Clang",
+        )
+    audited = {}
+    for row in contract.read_text(encoding="utf8").splitlines():
+        source, group, flags = row.split("\t")
+        command = active.get(canonical_path(source, "windows"), "")
+        require(
+            command
+            and group in groups
+            and all(
+                re.search(r"(?:^|\s)" + re.escape(flag) + r"(?:\s|$)", command)
+                for flag in flags.split(";")
+            ),
+            f"Missing actual FAISS {group} source flags: {source}",
+        )
+        audited[group] = audited.get(group, 0) + 1
+    require(set(audited) == groups, "FAISS SIMD dispatch group was lost")
+    build.state["windowsHipFaissSimd"] = audited
+
+
 def check_windows_poselib(build, commands):
     compatibility = build.state["windowsHipPoseLibCompatibility"]
     require(
@@ -1101,6 +1171,41 @@ def runtime_component(name):
     return None
 
 
+def extract_private_notices(archive, directory, component, entries):
+    texts, placeholders = [], []
+    with tarfile.open(archive) as container:
+        for index, member in enumerate(entries):
+            safe_member(member)
+            info = container.getmember(member)
+            require(
+                info.isfile(),
+                f"Invalid private dependency license entry: {member}",
+            )
+            if info.size == 0:
+                # The exact zstd 1.5.7 source tar has an empty build/LICENSE
+                # placeholder. Its actual root LICENSE and COPYING are retained.
+                require(
+                    component == "zstd"
+                    and member == "zstd-1.5.7/build/LICENSE",
+                    f"Unexpected empty license: {member}",
+                )
+                placeholders.append(member)
+                continue
+            target = Path(directory) / f"{index}-{Path(member).name}"
+            with (
+                container.extractfile(info) as source,
+                target.open("wb") as dest,
+            ):
+                shutil.copyfileobj(source, dest)
+            require(
+                target.stat().st_size == info.size,
+                f"Incomplete license extraction: {member}",
+            )
+            texts.append(target)
+    require(texts, f"No substantive licenses for {component}")
+    return texts, placeholders
+
+
 def add_license(collector, component, wheel):
     name = "rocm-" + component
     if name in collector.components:
@@ -1119,18 +1224,12 @@ def add_license(collector, component, wheel):
         require(match, f"Missing private dependency version: {component}")
         version = match.group(1)
         archive = checked_download(entry, directory)
-        texts = []
-        with tarfile.open(archive) as container:
-            for index, member in enumerate(entry["licenseFiles"]):
-                safe_member(member)
-                target = directory / f"{index}-{Path(member).name}"
-                with (
-                    container.extractfile(member) as source,
-                    target.open("wb") as dest,
-                ):
-                    shutil.copyfileobj(source, dest)
-                texts.append(target)
+        texts, placeholders = extract_private_notices(
+            archive, directory, component, entry["licenseFiles"]
+        )
         sources["correspondingSource"] = entry
+        if placeholders:
+            sources["ignoredEmptyNoticePlaceholders"] = placeholders
     elif component in locked["licenses"]:
         entry = locked["licenses"][component]
         texts = [checked_download(entry, directory)]

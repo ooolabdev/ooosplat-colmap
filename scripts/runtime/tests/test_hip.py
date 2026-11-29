@@ -263,6 +263,83 @@ class HipProfileTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "GNU OpenMP"):
                 hip.check_linux_openmp_link(command, gcc)
 
+    def test_faiss_active_dispatch_requires_every_simd_group(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            hook = root / "faiss.cmake"
+            hook.write_text("# fixture\n")
+            build = SimpleNamespace(
+                build=root,
+                state={
+                    "windowsHipFaissCompatibility": {
+                        "path": str(hook),
+                        "sha256": sha256(hook),
+                    }
+                },
+            )
+            groups = {
+                "AVX2": "-mavx2",
+                "AVX512": "-mavx512f",
+                "AVX512_VPOPCNT": "-mavx512vpopcntdq",
+                "AVX512_SPR": "-mavx512fp16",
+            }
+            definitions = "-DFAISS_ENABLE_DD " + " ".join(
+                "-DCOMPILE_SIMD_" + g for g in groups
+            )
+            commands = []
+            rows = []
+            for group, flag in groups.items():
+                source = f"D:/h/b/_deps/faiss-src/faiss/{group}.cpp"
+                rows.append(f"{source}\t{group}\t{flag}")
+                commands.append(
+                    {
+                        "file": source,
+                        "command": f"clang++ {definitions} -mno-avx -mno-avx2 {flag} -o _deps/faiss-build/faiss/CMakeFiles/faiss.dir/{group}.obj -c {source}",
+                    }
+                )
+            (root / "ooosplat-faiss-simd-contract.tsv").write_text(
+                "\n".join(rows) + "\n"
+            )
+            hip.check_windows_faiss(build, commands)
+            self.assertEqual(
+                build.state["windowsHipFaissSimd"], {g: 1 for g in groups}
+            )
+            commands[0]["command"] = commands[0]["command"].replace(
+                " -mavx2 ", " /arch:AVX2 "
+            )
+            with self.assertRaisesRegex(RuntimeError, "incompatible"):
+                hip.check_windows_faiss(build, commands)
+
+    def test_licenses_skip_only_the_known_empty_zstd_placeholder(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            archive = root / "source.tar"
+            entries = {
+                "zstd-1.5.7/LICENSE": b"BSD fixture",
+                "zstd-1.5.7/COPYING": b"GPL fixture",
+                "zstd-1.5.7/build/LICENSE": b"",
+                "empty/LICENSE": b"",
+            }
+            with tarfile.open(archive, "w") as z:
+                for name, content in entries.items():
+                    member = tarfile.TarInfo(name)
+                    member.size = len(content)
+                    z.addfile(member, io.BytesIO(content))
+            result, placeholders = hip.extract_private_notices(
+                archive, root, "zstd", list(entries)[:3]
+            )
+            self.assertEqual(placeholders, ["zstd-1.5.7/build/LICENSE"])
+            self.assertEqual(
+                [p.read_bytes() for p in result],
+                [b"BSD fixture", b"GPL fixture"],
+            )
+            with self.assertRaisesRegex(
+                RuntimeError, "Unexpected empty license"
+            ):
+                hip.extract_private_notices(
+                    archive, root, "zstd", list(entries)
+                )
+
 
 class HipReleaseTests(unittest.TestCase):
     def setUp(self):
@@ -378,6 +455,15 @@ class HipReleaseTests(unittest.TestCase):
                     libomp=sdk["windowsOpenMP"],
                     hipWindowsAbiProbe="linked",
                     hipOpenMPProbe="executed",
+                    windowsHipFaissSimd={
+                        g: 1
+                        for g in (
+                            "AVX2",
+                            "AVX512",
+                            "AVX512_VPOPCNT",
+                            "AVX512_SPR",
+                        )
+                    },
                 )
             else:
                 info["linuxOpenMPRuntime"] = {

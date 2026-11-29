@@ -1112,6 +1112,7 @@ class Build:
             else:
                 flags += hip.windows_openmp_flags(self)
                 flags += hip.windows_poselib_flags(self)
+                flags += hip.windows_faiss_flags(self)
         self.execute(
             [cmake, "-S", self.source, "-B", self.build, *flags], "configure"
         )
@@ -1227,6 +1228,7 @@ class Build:
                 )
             if self.platform == "windows":
                 hip.check_windows_poselib(self, compilations)
+                hip.check_windows_faiss(self, compilations)
         for language in ("C", "CXX") + (
             ("CUDA",) if self.backend == "cuda" else ()
         ):
@@ -1280,6 +1282,7 @@ class Build:
                     "IPO_ENABLED",
                     "WERROR",
                     "CMAKE_PROJECT_PoseLib_INCLUDE",
+                    "CMAKE_PROJECT_faiss_INCLUDE",
                     "OpenMP_omp_LIBRARY",
                     "OpenMP_gomp_LIBRARY",
                     "CMAKE_MSVC_RUNTIME_LIBRARY",
@@ -1310,6 +1313,11 @@ class Build:
                 and "debug_nonredist" not in normalized
                 and "libomp140." not in normalized,
                 "Actual Windows link did not use the source-built redistributable OpenMP runtime",
+            )
+            require(
+                "/faiss/faiss.lib" in normalized
+                and not re.search(r"/faiss_avx\w*\.lib", normalized),
+                "Actual Windows link did not use FAISS dynamic-dispatch library",
             )
         elif self.backend == "hip" and self.platform == "linux":
             hip.check_linux_openmp_link(

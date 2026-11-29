@@ -19,6 +19,8 @@ SDK 使用 AMD 官方 [TheRock wheel 仓库](https://stable.repo.amd.com/rocm/co
 
 Windows 实验配置针对官方锁定 PoseLib CMake 目标移除仅 Unix 目标需要的 `-fPIC`（Windows MSVC ABI 的 Clang 明确不支持该开关），并通过 PoseLib 原有 `WERROR=OFF` 保留警告但不将其升为错误。构建脚本在生成的真实编译命令中验证这一调整；COLMAP 和 PoseLib 算法源码、依赖源码 SHA 均不改变。
 
+FAISS 1.15.1 的 Windows DD 目标原本使用 CL 风格 `/arch` 参数。实验配置保留官方动态分派的 AVX2、AVX512、VPOPCNT 和 SPR 四组，采用该版本官方 GNU/Clang 等价参数，逐个审计实际 SIMD 源文件的编译命令。普通 CPU 代码使用 FAISS GNU DD 的 SSE4/POPCNT 基线，AVX/AVX2 仅在对应分派文件中开启；不禁用离线闭环或降低 SIMD 能力。
+
 Linux 主机代码链接 GCC 12 的 GNU OpenMP (`libgomp`)；构建与收集时明确优先使用该实际 GNU 运行库，防止 ROCm SDK 中同名 LLVM `libomp` 别名覆盖它。包中记录 Ubuntu `libgomp1` 的许可证、版本和实际来源。
 
 ## 驱动与平台条件
