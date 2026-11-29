@@ -2,7 +2,15 @@
 """Interfaces checked against the official 4.3.0.dev0 HIP source profile."""
 
 import re
+import sqlite3
+import struct
+from contextlib import closing
 
+from .colmap_4_2 import (
+    FocalCamera,
+    connect,
+    require,
+)
 from .colmap_4_2 import (
     check_loop_retrieval as check_loop_retrieval,
 )
@@ -25,16 +33,10 @@ from .colmap_4_2 import (
     offline_loop_options as offline_loop_options,
 )
 from .colmap_4_2 import (
-    read_focal_camera as read_focal_camera,
-)
-from .colmap_4_2 import (
     read_keypoints as read_keypoints,
 )
 from .colmap_4_2 import (
     read_verified_pairs as read_verified_pairs,
-)
-from .colmap_4_2 import (
-    require,
 )
 from .colmap_4_2 import (
     verified_geometry_count as verified_geometry_count,
@@ -96,3 +98,55 @@ def check_bundle_help(text, platform):
 
 def source_license(source):
     return source / "LICENSE"
+
+
+def expected_calibration_source(case, prior):
+    return (
+        "USER"
+        if case == "explicit-precedence"
+        else "EXIF"
+        if prior
+        else "GUESS"
+    )
+
+
+def read_focal_camera(database):
+    """The locked 4.3 database uses (camera_id, source), not the 4.2 prior bit.
+
+    See the upstream CameraSource enum and ImageReader::Next. Fresh feature
+    extraction produces exactly one camera with USER, GUESS, or EXIF source;
+    do not silently pick a later reconstruction calibration or guess a schema.
+    """
+    try:
+        with closing(connect(database)) as db:
+            rows = db.execute(
+                "SELECT model,width,height,params,source FROM cameras"
+            ).fetchall()
+            features = db.execute("SELECT SUM(rows) FROM keypoints").fetchone()[
+                0
+            ]
+    except sqlite3.Error as error:
+        raise RuntimeError(
+            f"Unsupported COLMAP 4.3 camera database schema: {error}"
+        ) from error
+    require(
+        len(rows) == 1,
+        "Fresh focal validation requires exactly one camera calibration",
+    )
+    model, width, height, blob, source = rows[0]
+    require(
+        model == 2 and isinstance(blob, bytes) and len(blob) == 32,
+        "Unexpected COLMAP 4.3 SIMPLE_RADIAL camera schema",
+    )
+    names = {1: "USER", 2: "GUESS", 3: "EXIF"}
+    require(
+        source in names, "Unexpected COLMAP 4.3 image extraction CameraSource"
+    )
+    return FocalCamera(
+        width,
+        height,
+        struct.unpack("<4d", blob),
+        int(source in (1, 3)),
+        features,
+        names[source],
+    )

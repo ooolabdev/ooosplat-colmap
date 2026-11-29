@@ -57,4 +57,4 @@ python scripts/runtime/hip_smoke.py --package <解压目录> --work <新的验�
 
 检出分发清单中的 **构建脚本提交**，使用相同 runner/toolchain。先把 `COLMAP_RUNTIME_PROFILE` 设为上述实验 ID（PowerShell：`$env:COLMAP_RUNTIME_PROFILE = '4.3.0.dev0-66c958b2-hip-experimental.1'`；bash：`export COLMAP_RUNTIME_PROFILE=4.3.0.dev0-66c958b2-hip-experimental.1`），然后按 [运行包分阶段命令](runtime-distribution.md) 执行 `prepare`、`preflight`、`dependencies`、`configure`、`compile`、`collect`、`verify`、`package`，使用新的短目录。SDK 及依赖由锁文件获取，不需要手动安装全套 ROCm SDK。
 
-保留 [OpenImageIO 焦距修复](runtime-focal-fix.md)、透明图像独立蒙版约定、[离线闭环词汇树和原有接入目录](runtime-ooosplat.md)。现阶段 OOOSplat 正式版仍按其原有 CUDA/CPU 能力探测；采用 HIP 实验版时需独立识别 `with HIP` 和 AMD 驱动可用性，确保实际使用 GPU SIFT，而 BA 选择 Ceres CPU。不修改 OOOSplat 正式清单、训练后端或命令；该包并不实现其他项目的 AMD 训练能力。
+保留 [OpenImageIO 焦距修复](runtime-focal-fix.md)、透明图像独立蒙版约定、[离线闭环词汇树和原有接入目录](runtime-ooosplat.md)。本 4.3 开发提交的 SQLite `cameras` 表已经使用 `(camera_id, source)` 联合主键和 `CameraSource`，不再有 4.2 的 `prior_focal_length` 列。焦距回归仍校验原来的数值，并精确验证初始标定来源 `USER`、`GUESS`、`EXIF`；任何直接读取 SQLite 相机表的下游程序也应先核对新模式。现阶段 OOOSplat 正式版仍按其原有 CUDA/CPU 能力探测；采用 HIP 实验版时需独立识别 `with HIP` 和 AMD 驱动可用性，确保实际使用 GPU SIFT，而 BA 选择 Ceres CPU。不修改 OOOSplat 正式清单、训练后端或命令；该包并不实现其他项目的 AMD 训练能力。

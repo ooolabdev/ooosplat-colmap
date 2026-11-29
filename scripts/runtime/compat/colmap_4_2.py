@@ -205,6 +205,12 @@ class FocalCamera:
     params: tuple[float, ...]
     prior: int
     features: int | None
+    calibration_source: str | None = None
+
+
+def expected_calibration_source(case, prior):
+    # 4.2 persists only the boolean prior, not its origin.
+    return None
 
 
 def read_focal_camera(database):

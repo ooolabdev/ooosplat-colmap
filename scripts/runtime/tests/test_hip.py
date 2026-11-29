@@ -5,6 +5,8 @@ import copy
 import hashlib
 import io
 import json
+import sqlite3
+import struct
 import sys
 import tarfile
 import tempfile
@@ -20,6 +22,7 @@ import release
 from common import PROFILE, compatible_key, sha256, write_json
 from compat import get_adapter
 from config import build_matrix, load_profile, validate_hip_lock
+from focal_smoke import check_report as check_focal_report
 from focal_smoke import expected_cases
 from oiio_patch import patch_identity
 from runtime import final_link_command
@@ -340,6 +343,78 @@ class HipProfileTests(unittest.TestCase):
                     archive, root, "zstd", list(entries)
                 )
 
+    def test_4_3_camera_source_schema_and_exact_calibration_origin(self):
+        adapter = get_adapter(
+            self.profile.compatibility_adapter, self.lock["colmapVersion"]
+        )
+        with tempfile.TemporaryDirectory() as temp:
+            database = Path(temp) / "camera.db"
+            db = sqlite3.connect(database)
+            try:
+                db.execute(
+                    "CREATE TABLE cameras(camera_id INTEGER NOT NULL,model INTEGER NOT NULL,width INTEGER NOT NULL,height INTEGER NOT NULL,params BLOB,source INTEGER NOT NULL,PRIMARY KEY(camera_id,source))"
+                )
+                db.execute("CREATE TABLE keypoints(rows INTEGER)")
+                db.execute("INSERT INTO keypoints VALUES (42)")
+                blob = struct.pack("<4d", 1420.0, 256.0, 171.0, 0.0)
+                for value, expected, prior in (
+                    (1, "USER", 1),
+                    (2, "GUESS", 0),
+                    (3, "EXIF", 1),
+                ):
+                    db.execute("DELETE FROM cameras")
+                    db.execute(
+                        "INSERT INTO cameras VALUES (1,2,512,342,?,?)",
+                        (blob, value),
+                    )
+                    db.commit()
+                    camera = adapter.read_focal_camera(database)
+                    self.assertEqual(
+                        (
+                            camera.calibration_source,
+                            camera.prior,
+                            camera.features,
+                        ),
+                        (expected, prior, 42),
+                    )
+                db.execute("UPDATE cameras SET source=4")
+                db.commit()
+                with self.assertRaisesRegex(RuntimeError, "CameraSource"):
+                    adapter.read_focal_camera(database)
+            finally:
+                db.close()
+        self.assertEqual(
+            adapter.expected_calibration_source("explicit-precedence", 1),
+            "USER",
+        )
+        self.assertEqual(
+            adapter.expected_calibration_source("rational", 1), "EXIF"
+        )
+        self.assertEqual(
+            adapter.expected_calibration_source("no-metadata", 0), "GUESS"
+        )
+        report = {
+            "passed": True,
+            "cases": [
+                {
+                    "name": n,
+                    "focalLengthPixels": f,
+                    "priorFocalLength": p,
+                    "cameraSource": adapter.expected_calibration_source(n, p),
+                    "keypoints": 42,
+                    "passed": True,
+                }
+                for n, (f, p) in expected_cases().items()
+            ],
+        }
+        with patch("focal_smoke.ADAPTER", adapter):
+            check_focal_report(report)
+            next(
+                c for c in report["cases"] if c["name"] == "explicit-precedence"
+            )["cameraSource"] = "EXIF"
+            with self.assertRaisesRegex(RuntimeError, "calibration source"):
+                check_focal_report(report)
+
 
 class HipReleaseTests(unittest.TestCase):
     def setUp(self):
@@ -367,6 +442,13 @@ class HipReleaseTests(unittest.TestCase):
             ("release.PROFILE", self.profile),
             ("release.LOCK", self.lock),
             ("hip.LOCK", self.lock),
+            (
+                "focal_smoke.ADAPTER",
+                get_adapter(
+                    self.profile.compatibility_adapter,
+                    self.lock["colmapVersion"],
+                ),
+            ),
         ):
             mock = patch(target, value)
             mock.start()
@@ -384,6 +466,11 @@ class HipReleaseTests(unittest.TestCase):
                             "name": name,
                             "focalLengthPixels": focal,
                             "priorFocalLength": prior,
+                            "cameraSource": "USER"
+                            if name == "explicit-precedence"
+                            else "EXIF"
+                            if prior
+                            else "GUESS",
                             "keypoints": 1,
                             "passed": True,
                         }

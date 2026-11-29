@@ -148,7 +148,7 @@ def fixtures():
     return result
 
 
-def read_camera(database):
+def read_camera_details(database):
     camera = ADAPTER.read_focal_camera(database)
     require(
         (camera.width, camera.height) == (WIDTH, HEIGHT)
@@ -157,6 +157,11 @@ def read_camera(database):
         and camera.features > 0,
         "Focal validation did not extract features with the original image dimensions",
     )
+    return camera
+
+
+def read_camera(database):
+    camera = read_camera_details(database)
     return camera.params[0], camera.prior, camera.features
 
 
@@ -178,6 +183,9 @@ def check_report(report):
         "Incomplete focal-length acceptance",
     )
     for case in cases:
+        expected_source = ADAPTER.expected_calibration_source(
+            case["name"], expected[case["name"]][1]
+        )
         require(
             case.get("passed") is True
             and case.get("keypoints", 0) > 0
@@ -188,6 +196,11 @@ def check_report(report):
             ),
             f"Incorrect focal-length acceptance result: {case['name']}",
         )
+        if expected_source is not None:
+            require(
+                case.get("cameraSource") == expected_source,
+                f"Incorrect focal-length calibration source: {case['name']}",
+            )
     require(
         report.get("passed") is True, "Focal-length validation did not pass"
     )
@@ -224,10 +237,19 @@ def verify_focal(cli, work):
             ),
         ]
         cli("feature_extractor", *args)
-        actual, prior, features = read_camera(database)
+        camera = read_camera_details(database)
+        actual, prior, features = (
+            camera.params[0],
+            camera.prior,
+            camera.features,
+        )
         expected = expected_cases()[name]
         require(sha256(path) == before, f"Input image was changed: {name}")
-        passed = focal_matches(actual, prior, expected)
+        expected_source = ADAPTER.expected_calibration_source(name, expected[1])
+        passed = focal_matches(actual, prior, expected) and (
+            expected_source is None
+            or camera.calibration_source == expected_source
+        )
         report["cases"].append(
             {
                 "name": name,
@@ -238,6 +260,14 @@ def verify_focal(cli, work):
                 "keypoints": features,
                 "imageSha256": before,
                 "passed": passed,
+                **(
+                    {
+                        "cameraSource": camera.calibration_source,
+                        "expectedCameraSource": expected_source,
+                    }
+                    if expected_source is not None
+                    else {}
+                ),
             }
         )
         print(
