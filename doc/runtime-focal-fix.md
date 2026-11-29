@@ -37,6 +37,9 @@ COLMAP 的 35 mm 等效焦距与显式标定优先级保持不变。
 通过 vcpkg overlay 应用，原 port-version 1 增为 2，保留原有 port 的补丁、版本、
 依赖和配置。上游 COLMAP 源码、Caspar、CUDA 13.2.0、Ceres CPU 和离线词汇树保持不变。
 
+发布配置通过补丁目录的 `series.json` 选择此修复；以后若上游 port 已修复该问题，
+使用新发布配置锁定无补丁的 port，仍运行同一焦距回归。见 [版本维护指南](runtime-maintenance.md)。
+
 锁定 OIIO upstream commit、原 port tree、源码哈希及本补丁 SHA-256。预检将补丁和
 依赖配方纳入缓存键；依赖安装后核对 port 版本与 ABI，配置后核对 `OpenImageIO_DIR`
 及 Ninja 实际链接的库路径。`BUILD-INFO.json` 和 `BUNDLED-COMPONENTS.json` 写入

@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 1,
+  "id": "4.2.1-runtime.2",
+  "colmapVersion": "4.2.1",
+  "upstreamRepository": "https://github.com/colmap/colmap.git",
+  "upstreamCommit": "bd1fcf654d2dd8fefa1466999c190a246f83f4b9",
+  "runtimeRevision": 2,
+  "compatibilityAdapter": "colmap_4_2",
+  "toolchainId": "cuda-13.2-cmake-4.3.2-v1",
+  "resourcesId": "runtime-assets-v1",
+  "disabledFeatures": [
+    "GUI_ENABLED",
+    "OPENGL_ENABLED",
+    "MVS_ENABLED",
+    "ONNX_ENABLED",
+    "CGAL_ENABLED",
+    "LSD_ENABLED",
+    "DOWNLOAD_ENABLED",
+    "TESTS_ENABLED"
+  ],
+  "macosExtraDependencies": [
+    "glew"
+  ],
+  "vcpkgRegistryBaseline": "127402f1c75bb3d5ff6bce04b285faa4930a5aca",
+  "openImageIOPort": {
+    "version": "3.1.14.0",
+    "upstreamCommit": "cfff4af80854f9fa4035929d64308cd253700bc1",
+    "basePortTree": "648091caae50e7dddcf995b073c560e2fa187cb3",
+    "basePortVersion": 1,
+    "sourceSha512": "dd5cb30edf8d6c2d61260cc2d91a7a29bbad11b18f83af93527f9308bff0e24b218584635fdad6a154a2c32f0c8c12a458a86261c76c36d9aa41106af8533a39"
+  },
+  "patchIds": [
+    "oiio-xmp-rational-3.1.14.0-p2"
+  ]
+}

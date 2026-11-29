@@ -15,6 +15,7 @@ from pathlib import Path
 from common import (
     LOCK,
     PLATFORMS,
+    PROFILE,
     read_json,
     require,
     run,
@@ -157,6 +158,7 @@ def validate_manifests(
         "Release requires exactly three verified platform manifests",
     )
     seen = set()
+    profile_modes = set()
     assets = []
     validated = []
     for file in manifests:
@@ -211,6 +213,13 @@ def validate_manifests(
         require(
             info_hash == data["buildInfoSha256"], "BUILD-INFO identity mismatch"
         )
+        # Keep the existing active-profile release entry and legacy manifests.
+        # New archives must carry the same exact resolved profile in both places.
+        has_profile = PROFILE.has_identity(info) or PROFILE.has_identity(data)
+        profile_modes.add(has_profile)
+        if has_profile:
+            PROFILE.check_identity(info)
+            PROFILE.check_identity(data)
         for key in (
             "scriptCommit",
             "sourceCommit",
@@ -260,6 +269,7 @@ def validate_manifests(
         assets += [archive, file, checksum]
         validated.append(data)
     require(seen == set(PLATFORMS), "Release requires all platforms")
+    require(len(profile_modes) == 1, "Mixed runtime profile metadata")
     return assets, validated
 
 

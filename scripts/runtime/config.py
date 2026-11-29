@@ -1,0 +1,424 @@
+# SPDX-License-Identifier: BSD-3-Clause
+"""Versioned release profiles with one resolved, portable runtime identity."""
+
+import hashlib
+import json
+import re
+from dataclasses import dataclass
+from pathlib import Path, PurePosixPath
+
+from compat import get_adapter
+
+HERE = Path(__file__).resolve().parent
+PLATFORMS = ("windows", "linux", "macos")
+
+
+def require(condition, message):
+    if not condition:
+        raise RuntimeError(message)
+
+
+def canonical_bytes(value):
+    """Stable across checkout line endings, platform and JSON key ordering."""
+    return (
+        json.dumps(
+            value, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+        )
+        + "\n"
+    ).encode("utf-8")
+
+
+def sha256_bytes(value):
+    return hashlib.sha256(value).hexdigest()
+
+
+def unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        require(key not in result, f"Duplicate configuration key: {key}")
+        result[key] = value
+    return result
+
+
+def read_object(path, fields):
+    try:
+        data = json.loads(
+            path.read_text(encoding="utf-8-sig"),
+            object_pairs_hook=unique_object,
+        )
+    except (OSError, ValueError) as error:
+        raise RuntimeError(f"Invalid configuration {path}: {error}") from error
+    require(
+        isinstance(data, dict), f"Configuration must be a JSON object: {path}"
+    )
+    require(
+        set(data) == set(fields),
+        f"Unexpected or missing configuration fields in {path}: {sorted(set(data) ^ set(fields))}",
+    )
+    if "schemaVersion" in fields:
+        require(
+            type(data["schemaVersion"]) is int and data["schemaVersion"] == 1,
+            f"Unsupported configuration schema: {path}",
+        )
+    return data
+
+
+def identifier(value):
+    require(
+        isinstance(value, str)
+        and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", value),
+        f"Invalid configuration identifier: {value!r}",
+    )
+    return value
+
+
+def string_list(value, field):
+    require(
+        isinstance(value, list)
+        and all(isinstance(item, str) and item for item in value),
+        f"Invalid {field}",
+    )
+    require(len(set(value)) == len(value), f"Duplicate entries in {field}")
+    return value
+
+
+def hash_value(value, length, field):
+    require(
+        isinstance(value, str)
+        and re.fullmatch(rf"[0-9a-f]{{{length}}}", value),
+        f"Invalid {field}",
+    )
+
+
+def integer(value, minimum, field):
+    require(type(value) is int and value >= minimum, f"Invalid {field}")
+
+
+def named_config(directory, name, fields):
+    name = identifier(name)
+    path = directory / (name + ".json")
+    require(
+        path.resolve().is_relative_to(directory.resolve()),
+        f"Configuration file escapes its directory: {name}",
+    )
+    data = read_object(path, {"schemaVersion", "id", *fields})
+    require(
+        data["id"] == name, f"Configuration ID does not match filename: {name}"
+    )
+    return {k: v for k, v in data.items() if k not in ("schemaVersion", "id")}
+
+
+def checked_patch_path(root, relative, checksum):
+    require(
+        isinstance(relative, str) and "\\" not in relative,
+        "Patch path must use relative POSIX spelling",
+    )
+    parts = PurePosixPath(relative)
+    require(
+        not parts.is_absolute()
+        and len(parts.parts) > 1
+        and parts.parts[0] == "patches"
+        and ".." not in parts.parts,
+        f"Unsafe patch path: {relative}",
+    )
+    path = root / parts
+    require(
+        path.resolve().is_relative_to((root / "patches").resolve()),
+        f"Patch path escapes patches/: {relative}",
+    )
+    hash_value(checksum, 64, "patch SHA-256")
+    require(
+        path.is_file() and sha256_bytes(path.read_bytes()) == checksum,
+        "OpenImageIO XMP focal-length patch is missing or changed",
+    )
+    return path
+
+
+@dataclass(frozen=True)
+class RuntimeProfile:
+    root: Path
+    id: str
+    compatibility_adapter: str
+    vcpkg_registry_baseline: str
+    openimageio_port: dict
+    patch_ids: tuple[str, ...]
+    lock: dict
+
+    def snapshot(self):
+        return {
+            "schemaVersion": 1,
+            "profileId": self.id,
+            "compatibilityAdapter": self.compatibility_adapter,
+            "vcpkgRegistryBaseline": self.vcpkg_registry_baseline,
+            "openImageIOPort": self.openimageio_port,
+            "patchIds": list(self.patch_ids),
+            "lock": self.lock,
+        }
+
+    def snapshot_bytes(self):
+        return canonical_bytes(self.snapshot())
+
+    def identity(self):
+        return {
+            "profileId": self.id,
+            "compatibilityAdapter": self.compatibility_adapter,
+            "resolvedProfileSha256": sha256_bytes(self.snapshot_bytes()),
+            # The legacy field now identifies the canonical *resolved* lock,
+            # not the line endings or layout of a monolithic source file.
+            "toolchainLockSha256": sha256_bytes(canonical_bytes(self.lock)),
+        }
+
+    def dependency_identity(self):
+        """Only recipe-relevant values, never the release/profile identifier."""
+        return {
+            "vcpkgRegistryBaseline": self.vcpkg_registry_baseline,
+            "openImageIOPort": self.openimageio_port,
+            "openImageIOPatch": self.lock["openImageIOPatch"]["vcpkg"],
+        }
+
+    def check_identity(self, record):
+        for key, expected in self.identity().items():
+            require(
+                record.get(key) == expected,
+                f"Runtime profile identity mismatch: {key}",
+            )
+
+    @staticmethod
+    def has_identity(record):
+        # toolchainLockSha256 also existed in legacy schema-1 packages.
+        return any(
+            key in record
+            for key in (
+                "profileId",
+                "compatibilityAdapter",
+                "resolvedProfileSha256",
+            )
+        )
+
+    def verify_source_registry(self, source):
+        path = Path(source) / "vcpkg-configuration.json"
+        try:
+            config = json.loads(
+                path.read_text(encoding="utf-8"),
+                object_pairs_hook=unique_object,
+            )
+        except (OSError, ValueError) as error:
+            raise RuntimeError(
+                f"Cannot read upstream vcpkg configuration: {error}"
+            ) from error
+        registry = (
+            config.get("default-registry") if isinstance(config, dict) else None
+        )
+        require(
+            isinstance(registry, dict)
+            and registry.get("kind") == "git"
+            and isinstance(registry.get("repository"), str)
+            and registry.get("repository", "")
+            .rstrip("/")
+            .removesuffix(".git")
+            .casefold()
+            == "https://github.com/microsoft/vcpkg"
+            and registry.get("baseline") == self.vcpkg_registry_baseline,
+            "Upstream vcpkg registry baseline differs from the selected runtime profile",
+        )
+
+
+def load_profile(root=HERE, profile_id=None):
+    """Resolve an explicit profile or the branch's active profile.
+
+    Keep the existing flat lock interface for build/packaging stages. Selection
+    is by an explicit name, never by a mutable upstream tag or an environment
+    variable overriding the source identity.
+    """
+    root = Path(root).resolve()
+    config = root / "config"
+    if profile_id is None:
+        profile_id = read_object(
+            config / "active-profile.json", {"schemaVersion", "profileId"}
+        )["profileId"]
+    profile_id = identifier(profile_id)
+    profile = named_config(
+        config / "profiles",
+        profile_id,
+        {
+            "colmapVersion",
+            "upstreamRepository",
+            "upstreamCommit",
+            "runtimeRevision",
+            "compatibilityAdapter",
+            "toolchainId",
+            "resourcesId",
+            "disabledFeatures",
+            "macosExtraDependencies",
+            "vcpkgRegistryBaseline",
+            "openImageIOPort",
+            "patchIds",
+        },
+    )
+    version = profile["colmapVersion"]
+    revision = profile["runtimeRevision"]
+    integer(revision, 1, "runtime revision")
+    require(
+        profile_id == f"{version}-runtime.{revision}",
+        "Profile ID does not match its version/revision",
+    )
+    require(
+        profile["upstreamRepository"] == "https://github.com/colmap/colmap.git",
+        "Unexpected COLMAP upstream repository",
+    )
+    hash_value(profile["upstreamCommit"], 40, "COLMAP upstream commit")
+    hash_value(profile["vcpkgRegistryBaseline"], 40, "vcpkg registry baseline")
+    adapter_id = identifier(profile["compatibilityAdapter"])
+    get_adapter(adapter_id, version)
+
+    toolchain = named_config(
+        config / "toolchains",
+        profile["toolchainId"],
+        {
+            "vcpkgCommit",
+            "cmakeVersion",
+            "ninjaVersion",
+            "ccacheVersion",
+            "architectures",
+            "tools",
+            "cuda",
+            "macosDependencies",
+        },
+    )
+    hash_value(toolchain["vcpkgCommit"], 40, "vcpkg tool commit")
+    resources = named_config(
+        config / "resources",
+        profile["resourcesId"],
+        {"offlineVocabulary", "msvcRuntimeLicense"},
+    )
+    disabled = string_list(profile["disabledFeatures"], "disabledFeatures")
+    require(
+        not set(disabled)
+        & {
+            "CUDA_ENABLED",
+            "CASPAR_ENABLED",
+            "CASPAR_USE_DOUBLE",
+            "HIP_ENABLED",
+            "COLMAP_HASH_MAP_BACKEND",
+            "CCACHE_ENABLED",
+        },
+        "Conflicting disabledFeatures entries",
+    )
+    extra = string_list(
+        profile["macosExtraDependencies"], "macosExtraDependencies"
+    )
+    mac = toolchain["macosDependencies"]
+    require(
+        isinstance(mac, dict) and set(mac) == {"deploymentTarget", "libomp"},
+        "Invalid macOS toolchain dependencies",
+    )
+
+    port = profile["openImageIOPort"]
+    require(
+        isinstance(port, dict)
+        and set(port)
+        == {
+            "version",
+            "upstreamCommit",
+            "basePortTree",
+            "basePortVersion",
+            "sourceSha512",
+        },
+        "Missing or invalid locked OpenImageIO base port",
+    )
+    require(
+        isinstance(port["version"], str) and port["version"],
+        "Invalid OpenImageIO version",
+    )
+    hash_value(port["upstreamCommit"], 40, "OpenImageIO upstream commit")
+    hash_value(port["basePortTree"], 40, "OpenImageIO port tree")
+    hash_value(port["sourceSha512"], 128, "OpenImageIO source SHA-512")
+    integer(port["basePortVersion"], 0, "OpenImageIO base port-version")
+
+    catalog = read_object(
+        root / "patches/series.json", {"schemaVersion", "patches"}
+    )["patches"]
+    require(isinstance(catalog, dict), "Invalid dependency patch catalog")
+    patch_ids = string_list(profile["patchIds"], "patchIds")
+    require(
+        len(patch_ids) <= 1,
+        "Multiple repairs for the same OpenImageIO port are not supported",
+    )
+    selected = None
+    for patch_id in patch_ids:
+        identifier(patch_id)
+        entry = catalog.get(patch_id)
+        require(
+            isinstance(entry, dict), f"Unknown dependency patch: {patch_id}"
+        )
+        require(
+            set(entry)
+            == {
+                "target",
+                "vcpkgCommit",
+                "version",
+                "basePortTree",
+                "basePortVersion",
+                "portVersion",
+                "patch",
+                "patchSha256",
+                "platforms",
+                "requiredChecks",
+                "issue",
+                "retireWhen",
+            },
+            f"Invalid dependency patch entry: {patch_id}",
+        )
+        require(
+            entry["target"] == "vcpkg/openimageio"
+            and entry["vcpkgCommit"] == toolchain["vcpkgCommit"]
+            and all(
+                entry[k] == port[k]
+                for k in ("version", "basePortTree", "basePortVersion")
+            )
+            and set(string_list(entry["platforms"], "patch platforms"))
+            == set(PLATFORMS)
+            and string_list(entry["requiredChecks"], "patch requiredChecks")
+            == ["xmp-rational-focal-length"],
+            f"Patch is incompatible with the selected OpenImageIO port: {patch_id}",
+        )
+        integer(
+            entry["portVersion"],
+            port["basePortVersion"] + 1,
+            "patched OpenImageIO port-version",
+        )
+        checked_patch_path(root, entry["patch"], entry["patchSha256"])
+        selected = {
+            **port,
+            **{
+                key: entry[key]
+                for key in ("portVersion", "patch", "patchSha256")
+            },
+        }
+
+    lock = {
+        "schemaVersion": 1,
+        **{
+            k: profile[k]
+            for k in (
+                "colmapVersion",
+                "upstreamRepository",
+                "upstreamCommit",
+                "runtimeRevision",
+            )
+        },
+        "openImageIOPatch": {"vcpkg": selected},
+        **toolchain,
+        "macosDependencies": {**mac, "extraDependencies": extra},
+        **resources,
+        "disabledFeatures": disabled,
+    }
+    return RuntimeProfile(
+        root,
+        profile_id,
+        adapter_id,
+        profile["vcpkgRegistryBaseline"],
+        port,
+        tuple(patch_ids),
+        lock,
+    )

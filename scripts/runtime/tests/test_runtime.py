@@ -30,6 +30,7 @@ from common import (
     HERE,
     LOCK,
     PLATFORMS,
+    PROFILE,
     check_cmake,
     check_cuda,
     check_cuda_commands,
@@ -445,6 +446,7 @@ class RuntimeGateTests(unittest.TestCase):
         vocabulary.write_bytes(self.vocabulary)
         info = {
             "schemaVersion": 1,
+            **PROFILE.identity(),
             "sourceCommit": LOCK["upstreamCommit"],
             "colmapVersion": LOCK["colmapVersion"],
             "runtimeRevision": LOCK["runtimeRevision"],
@@ -560,6 +562,24 @@ class RuntimeGateTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "patch provenance"):
                     inspect_package(root, "linux")
 
+    def test_profile_identity_blocks_wrong_or_incomplete_package_metadata(self):
+        for field, value in (
+            ("resolvedProfileSha256", "0" * 64),
+            ("profileId", "4.2.99-runtime.1"),
+            ("compatibilityAdapter", None),
+        ):
+            with tempfile.TemporaryDirectory() as d:
+                root = Path(d)
+                self.fixture(root)
+                path = root / "BUILD-INFO.json"
+                info = read_json(path)
+                info[field] = value
+                write_json(path, info)
+                with self.assertRaisesRegex(
+                    RuntimeError, "profile identity mismatch"
+                ):
+                    inspect_package(root, "linux")
+
     def test_development_suffix_is_allowed_only_for_declared_license_text(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
@@ -626,6 +646,7 @@ class RuntimeGateTests(unittest.TestCase):
                 platform="windows",
                 state={
                     "verified": True,
+                    **PROFILE.identity(),
                     "scriptCommit": "a" * 40,
                     "runId": "42",
                     "runAttempt": "1",
@@ -713,10 +734,14 @@ class ReleaseTests(unittest.TestCase):
     def setUp(self):
         self.vocabulary = lock_small_vocabulary(self)
 
-    def make_archives(self, root):
+    def make_archives(self, root, *, with_profile=True):
         for platform, arch in PLATFORMS.items():
+            includes_profile = with_profile is True or (
+                isinstance(with_profile, set) and platform in with_profile
+            )
             info = {
                 "schemaVersion": 1,
+                **(PROFILE.identity() if includes_profile else {}),
                 "repository": "ooolabdev/ooosplat-colmap",
                 "platform": platform,
                 "architecture": arch,
@@ -819,6 +844,36 @@ class ReleaseTests(unittest.TestCase):
             assets, data = self.validate(root)
             self.assertEqual(len(assets), 9)
             self.assertEqual(len(data), 3)
+
+    def test_legacy_metadata_remains_accepted_and_mixed_metadata_is_rejected(
+        self,
+    ):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            self.make_archives(root, with_profile=False)
+            assets, data = self.validate(root)
+            self.assertEqual(len(assets), 9)
+            self.assertEqual(len(data), 3)
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            self.make_archives(root, with_profile={"windows"})
+            with self.assertRaisesRegex(
+                RuntimeError, "Mixed runtime profile metadata"
+            ):
+                self.validate(root)
+
+    def test_release_rejects_wrong_profile_even_with_original_archive(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            self.make_archives(root)
+            file = root / "windows/runtime.manifest.json"
+            data = read_json(file)
+            data["resolvedProfileSha256"] = "0" * 64
+            write_json(file, data)
+            with self.assertRaisesRegex(
+                RuntimeError, "profile identity mismatch"
+            ):
+                self.validate(root)
 
     def test_missing_platform_mixed_identity_and_failed_acceptance(self):
         changes = [

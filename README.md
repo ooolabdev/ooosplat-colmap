@@ -10,7 +10,9 @@ The [previous runtime.1 Release](https://github.com/ooolabdev/ooosplat-colmap/re
 remains available; revision 2 is pending real three-platform build acceptance.
 See [runtime downloads, verification and reproduction](doc/runtime-distribution.md)
 and [OOOSplat integration notes](doc/runtime-ooosplat.md), including the
-[focal-length regression](doc/runtime-focal-fix.md). Packages become available
+[focal-length regression](doc/runtime-focal-fix.md). Maintainers should use the
+[versioned runtime profiles](doc/runtime-maintenance.md) to update upstream.
+Packages become available
 only after the real platform builds and acceptance checks pass and a maintainer
 explicitly publishes a Release. No precompiled build success is claimed here.
 

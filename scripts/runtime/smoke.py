@@ -6,16 +6,16 @@ import os
 import random
 import re
 import shutil
-import sqlite3
-import struct
 import subprocess
 import sys
 import time
-from contextlib import closing, contextmanager, suppress
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from common import (
+    ADAPTER,
     LOCK,
+    PROFILE,
     check_vocabulary,
     read_json,
     require,
@@ -155,6 +155,8 @@ def inspect_package(root, platform):
         info["runtimeRevision"] == LOCK["runtimeRevision"],
         "Wrong runtime revision",
     )
+    if PROFILE.has_identity(info):
+        PROFILE.check_identity(info)
     check_oiio_provenance(info, platform)
     require(
         info.get("offlineVocabulary") == LOCK["offlineVocabulary"],
@@ -351,15 +353,7 @@ def execute(executable, args, root, env, log, platform):
 
 
 def keypoints(database, image):
-    with closing(sqlite3.connect(database)) as db:
-        row = db.execute(
-            "SELECT k.rows,k.cols,k.data FROM keypoints k JOIN images i ON k.image_id=i.image_id WHERE i.name=?",
-            (image,),
-        ).fetchone()
-    require(
-        row and row[0] > 0 and row[1] >= 2, f"No CPU SIFT keypoints: {image}"
-    )
-    return [v[:2] for v in struct.iter_unpack("<" + "f" * row[1], row[2])]
+    return ADAPTER.read_keypoints(database, image)
 
 
 def check_mask(original, masked):
@@ -372,24 +366,13 @@ def check_mask(original, masked):
 
 
 def check_loop_matches(database):
-    # COLMAP 4.2.1 util/types.h encodes image pairs with int32_t::max().
-    with closing(sqlite3.connect(database)) as db:
-        ordered = [
-            row[0]
-            for row in db.execute("SELECT image_id FROM images ORDER BY name")
-        ]
-        rank = {image: index for index, image in enumerate(ordered)}
-        pairs = [
-            row[0]
-            for row in db.execute(
-                "SELECT pair_id FROM two_view_geometries WHERE rows>0"
-            )
-        ]
-    loops = [
-        pair
-        for pair in pairs
-        if abs(rank[pair // 2147483647] - rank[pair % 2147483647]) >= 2
-    ]
+    ordered, pairs = ADAPTER.read_verified_pairs(database)
+    rank = {image: index for index, image in enumerate(ordered)}
+    require(
+        all(a in rank and b in rank for a, b in pairs),
+        "Verified pair references an unknown image",
+    )
+    loops = [(a, b) for a, b in pairs if abs(rank[a] - rank[b]) >= 2]
     require(
         loops,
         "Offline vocabulary loop detection produced no verified non-adjacent image pair",
@@ -429,35 +412,14 @@ def local_verify(root, work, platform):
         return text
 
     text = cli("-h")
-    require(
-        "COLMAP 4.2.1" in text and LOCK["upstreamCommit"][:7] in text,
-        "Executable version/source identity mismatch",
-    )
-    require(
-        ("with CUDA" in text) is (platform != "macos"),
-        "Executable CUDA capability mismatch",
-    )
+    ADAPTER.check_executable_help(text, LOCK, platform)
     help_ba = cli("bundle_adjuster", "-h")
-    require(
-        ("BundleAdjustmentCaspar." in help_ba) is (platform != "macos"),
-        "Executable Caspar capability mismatch",
-    )
+    ADAPTER.check_bundle_help(help_ba, platform)
     focal_report = verify_focal(cli, work / "焦距 xmp focal")
     images_dir = work / "图像 images"
     masks = images(images_dir)
     database = work / "features 数据库.db"
-    common = [
-        "--ImageReader.camera_model",
-        "PINHOLE",
-        "--ImageReader.camera_params",
-        "600,600,320,240",
-        "--ImageReader.single_camera",
-        "1",
-        "--FeatureExtraction.use_gpu",
-        "0",
-        "--FeatureExtraction.num_threads",
-        "1",
-    ]
+    common = ADAPTER.cpu_extraction_options("PINHOLE", "600,600,320,240")
     cli(
         "feature_extractor",
         "--database_path",
@@ -484,8 +446,7 @@ def local_verify(root, work, platform):
         masked_db,
         "--image_path",
         only,
-        "--ImageReader.mask_path",
-        masks,
+        *ADAPTER.mask_options(masks),
         *common,
     )
     masked = keypoints(masked_db, "rgba.png")
@@ -498,51 +459,20 @@ def local_verify(root, work, platform):
         "sequential_matcher",
         "--database_path",
         loop_database,
-        "--FeatureMatching.use_gpu",
-        "0",
-        "--FeatureMatching.num_threads",
-        "1",
-        "--SequentialMatching.overlap",
-        "1",
-        "--SequentialMatching.quadratic_overlap",
-        "0",
-        "--SequentialMatching.loop_detection",
-        "1",
-        "--SequentialMatching.loop_detection_period",
-        "1",
-        "--SequentialMatching.loop_detection_min_index_distance",
-        "2",
-        "--SequentialMatching.loop_detection_num_images",
-        "6",
-        "--SequentialMatching.loop_detection_max_num_features",
-        "1500",
-        "--SequentialMatching.num_threads",
-        "1",
-        "--SequentialMatching.vocab_tree_path",
-        root / LOCK["offlineVocabulary"]["path"],
+        *ADAPTER.offline_loop_options(root / LOCK["offlineVocabulary"]["path"]),
     )
-    require(
-        "Generating image pairs with vocabulary tree" in loop_text,
-        "Vocabulary retrieval did not run",
-    )
+    ADAPTER.check_loop_retrieval(loop_text)
     loop_pairs = check_loop_matches(loop_database)
     cli(
         "exhaustive_matcher",
         "--database_path",
         database,
-        "--FeatureMatching.use_gpu",
-        "0",
-        "--FeatureMatching.num_threads",
-        "1",
+        *ADAPTER.cpu_matching_options(),
     )
-    with closing(sqlite3.connect(database)) as db:
-        require(
-            db.execute(
-                "SELECT COUNT(*) FROM two_view_geometries WHERE rows>0"
-            ).fetchone()[0]
-            > 0,
-            "CPU matching produced no verified geometries",
-        )
+    require(
+        ADAPTER.verified_geometry_count(database) > 0,
+        "CPU matching produced no verified geometries",
+    )
     sparse = work / "sparse"
     sparse.mkdir(exist_ok=True)
     cli(
@@ -553,23 +483,12 @@ def local_verify(root, work, platform):
         images_dir,
         "--output_path",
         sparse,
-        "--Mapper.ba_use_gpu",
-        "0",
-        "--Mapper.ba_local_backend",
-        "CERES",
-        "--Mapper.ba_global_backend",
-        "CERES",
-        "--Mapper.num_threads",
-        "1",
-        "--Mapper.min_num_matches",
-        "10",
-        "--Mapper.init_min_num_inliers",
-        "15",
         # The authored fixture uses a deliberately small baseline so every
         # projected patch remains visible.  Exercise real initialization while
         # using a threshold appropriate for that known synthetic geometry.
-        "--Mapper.init_min_tri_angle",
-        "1",
+        *ADAPTER.cpu_mapper_options(
+            min_num_matches=10, init_min_num_inliers=15, init_min_tri_angle=1
+        ),
     )
     models = [p for p in sparse.iterdir() if p.is_dir()]
     require(models, "CPU sparse reconstruction produced no model")
@@ -582,10 +501,7 @@ def local_verify(root, work, platform):
         root / "lib/validation/model",
         "--output_path",
         adjusted,
-        "--BundleAdjustment.backend",
-        "CERES",
-        "--BundleAdjustmentCeres.use_gpu",
-        "0",
+        *ADAPTER.cpu_bundle_options(),
     )
     text = cli("model_analyzer", "--path", adjusted)
     require(
@@ -690,6 +606,8 @@ def verify(build, root):
     require(
         build.state.get("collected"), "Collect dependencies before verification"
     )
+    PROFILE.check_identity(build.state)
+    PROFILE.check_identity(read_json(Path(root) / "BUILD-INFO.json"))
     index = "archive" if Path(root).name == "extracted" else "stage"
     work = build.root / ("verify-" + index)
     require(not work.exists(), "Verification requires a fresh work directory")

@@ -11,9 +11,11 @@ import zipfile
 from pathlib import Path
 
 from common import (
+    ADAPTER,
     HERE,
     LOCK,
     PLATFORMS,
+    PROFILE,
     check_vocabulary,
     checksum_lines,
     download,
@@ -169,7 +171,7 @@ def shared_runtime(path, kind):
 class Collector:
     def __init__(self, build):
         self.build = build
-        self.root = build.stage
+        self.root = Path(build.stage).resolve()
         self.components = {}
         self.origins = {}
         self.queue = []
@@ -488,6 +490,7 @@ def collect(build):
         "Build must complete before dependency collection",
     )
     require(not build.stage.exists(), "Staging directory must be fresh")
+    PROFILE.check_identity(build.state)
     check_oiio_provenance(build.state, build.platform)
     collector = Collector(build)
     if build.platform == "linux":
@@ -787,21 +790,22 @@ def collect(build):
         **build.state,
         "colmapVersion": LOCK["colmapVersion"],
         "sourceRepository": LOCK["upstreamRepository"],
-        "toolchainLockSha256": sha256(HERE / "toolchain-lock.json"),
         "tools": {
             "cmake": LOCK["cmakeVersion"],
             "ninja": LOCK["ninjaVersion"],
             "ccache": LOCK["ccacheVersion"],
         },
         "features": {
-            **{k: False for k in LOCK["disabledFeatures"]},
+            **{
+                k: v == "ON"
+                for k, v in ADAPTER.required_cmake_features(
+                    LOCK, build.platform
+                ).items()
+            },
             "cpuSift": True,
             "ceresCpuBA": True,
             "offlineLoopDetection": True,
             "vocabTreeMatching": True,
-            "CUDA_ENABLED": build.platform != "macos",
-            "CASPAR_ENABLED": build.platform != "macos",
-            "CASPAR_USE_DOUBLE": False,
         },
         "cudaRelease": LOCK["cuda"]["release"]
         if build.platform != "macos"
@@ -839,6 +843,8 @@ def collect(build):
 
 def package(build):
     require(build.state.get("verified"), "Cannot package an unverified runtime")
+    PROFILE.check_identity(build.state)
+    PROFILE.check_identity(read_json(build.stage / "BUILD-INFO.json"))
     name = (
         f"colmap-{LOCK['colmapVersion']}-runtime.{LOCK['runtimeRevision']}-{build.platform}-"
         f"{PLATFORMS[build.platform]}-{build.state['scriptCommit'][:8]}-"
@@ -883,8 +889,11 @@ def package(build):
         "Re-extracted runtime acceptance did not pass",
     )
     check_focal_report(report.get("xmpFocalLength", {}))
+    unpacked_info = read_json(unpacked / "BUILD-INFO.json")
+    PROFILE.check_identity(unpacked_info)
     manifest = {
         "schemaVersion": 1,
+        **PROFILE.identity(),
         "verified": True,
         "archive": archive.name,
         "sha256": sha256(archive),
@@ -903,9 +912,7 @@ def package(build):
         "runAttempt": build.state["runAttempt"],
         "validation": report,
         "buildInfoSha256": sha256(unpacked / "BUILD-INFO.json"),
-        "gpuValidation": read_json(unpacked / "BUILD-INFO.json")[
-            "gpuValidation"
-        ],
+        "gpuValidation": unpacked_info["gpuValidation"],
     }
     write_json(output / (name + ".manifest.json"), manifest)
     (output / (archive.name + ".sha256")).write_text(

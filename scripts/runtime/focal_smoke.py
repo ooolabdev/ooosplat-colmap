@@ -4,14 +4,12 @@
 import argparse
 import io
 import math
-import sqlite3
 import struct
 import subprocess
 import zlib
-from contextlib import closing
 from pathlib import Path
 
-from common import require, sha256, write_json
+from common import ADAPTER, require, sha256, write_json
 
 WIDTH, HEIGHT = 512, 342
 X_NUM, X_DEN = 512000, 1419
@@ -151,28 +149,15 @@ def fixtures():
 
 
 def read_camera(database):
-    with closing(sqlite3.connect(database)) as db:
-        rows = db.execute(
-            "SELECT model,width,height,params,prior_focal_length FROM cameras"
-        ).fetchall()
-        features = db.execute("SELECT SUM(rows) FROM keypoints").fetchone()[0]
+    camera = ADAPTER.read_focal_camera(database)
     require(
-        len(rows) == 1,
-        "Focal validation requires exactly one freshly initialized camera",
-    )
-    model, width, height, blob, prior = rows[0]
-    require(
-        model == 2 and len(blob) == 32, "Unexpected SIMPLE_RADIAL camera schema"
-    )
-    params = struct.unpack("<4d", blob)
-    require(
-        (width, height) == (WIDTH, HEIGHT)
-        and params[1:] == (WIDTH / 2, HEIGHT / 2, 0.0)
-        and features
-        and features > 0,
+        (camera.width, camera.height) == (WIDTH, HEIGHT)
+        and camera.params[1:] == (WIDTH / 2, HEIGHT / 2, 0.0)
+        and camera.features
+        and camera.features > 0,
         "Focal validation did not extract features with the original image dimensions",
     )
-    return params[0], prior, features
+    return camera.params[0], camera.prior, camera.features
 
 
 def focal_matches(actual, prior, expected):
@@ -220,30 +205,24 @@ def verify_focal(cli, work):
         path.write_bytes(payload)
         before = sha256(path)
         database = case_dir / "focal.db"
+        # Only the explicit-precedence case supplies a user calibration.
+        camera_params = (
+            f"900,{WIDTH / 2},{HEIGHT / 2},0"
+            if name == "explicit-precedence"
+            else None
+        )
         args = [
             "--database_path",
             database,
             "--image_path",
             images,
-            "--ImageReader.camera_model",
-            "SIMPLE_RADIAL",
-            "--ImageReader.single_camera",
-            "1",
-            "--FeatureExtraction.use_gpu",
-            "0",
-            "--FeatureExtraction.num_threads",
-            "1",
-            "--FeatureExtraction.max_image_size",
-            "512",
-            "--SiftExtraction.max_num_features",
-            "512",
+            *ADAPTER.cpu_extraction_options(
+                "SIMPLE_RADIAL",
+                camera_params,
+                max_image_size=512,
+                max_num_features=512,
+            ),
         ]
-        # Do not supply calibration overrides in the regression cases.
-        if name == "explicit-precedence":
-            args += [
-                "--ImageReader.camera_params",
-                f"900,{WIDTH / 2},{HEIGHT / 2},0",
-            ]
         cli("feature_extractor", *args)
         actual, prior, features = read_camera(database)
         expected = expected_cases()[name]
@@ -273,7 +252,7 @@ def verify_focal(cli, work):
 
 
 def main():
-    """Run just the focal regression against any separately installed 4.2.1."""
+    """Run the focal regression against a separately installed COLMAP runtime."""
     from smoke import sanitized_env
 
     parser = argparse.ArgumentParser(description=__doc__)
