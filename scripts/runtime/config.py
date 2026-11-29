@@ -40,7 +40,7 @@ def unique_object(pairs):
     return result
 
 
-def read_object(path, fields):
+def read_object(path, fields, optional=()):
     try:
         data = json.loads(
             path.read_text(encoding="utf-8-sig"),
@@ -52,7 +52,7 @@ def read_object(path, fields):
         isinstance(data, dict), f"Configuration must be a JSON object: {path}"
     )
     require(
-        set(data) == set(fields),
+        set(fields) <= set(data) <= set(fields) | set(optional),
         f"Unexpected or missing configuration fields in {path}: {sorted(set(data) ^ set(fields))}",
     )
     if "schemaVersion" in fields:
@@ -94,14 +94,14 @@ def integer(value, minimum, field):
     require(type(value) is int and value >= minimum, f"Invalid {field}")
 
 
-def named_config(directory, name, fields):
+def named_config(directory, name, fields, optional=()):
     name = identifier(name)
     path = directory / (name + ".json")
     require(
         path.resolve().is_relative_to(directory.resolve()),
         f"Configuration file escapes its directory: {name}",
     )
-    data = read_object(path, {"schemaVersion", "id", *fields})
+    data = read_object(path, {"schemaVersion", "id", *fields}, optional)
     require(
         data["id"] == name, f"Configuration ID does not match filename: {name}"
     )
@@ -143,6 +143,27 @@ class RuntimeProfile:
     openimageio_port: dict
     patch_ids: tuple[str, ...]
     lock: dict
+
+    @property
+    def platforms(self):
+        return tuple(self.lock.get("platforms", PLATFORMS))
+
+    @property
+    def experimental(self):
+        return self.lock.get("channel") == "experimental"
+
+    @property
+    def artifact_prefix(self):
+        return f"colmap-{self.id}"
+
+    def backend(self, platform):
+        require(
+            platform in self.platforms,
+            f"Unsupported platform for {self.id}: {platform}",
+        )
+        return self.lock.get(
+            "gpuBackend", "cpu" if platform == "macos" else "cuda"
+        )
 
     def snapshot(self):
         return {
@@ -227,8 +248,8 @@ def load_profile(root=HERE, profile_id=None):
     """Resolve an explicit profile or the branch's active profile.
 
     Keep the existing flat lock interface for build/packaging stages. Selection
-    is by an explicit name, never by a mutable upstream tag or an environment
-    variable overriding the source identity.
+    is by an explicit checked-in profile name. Its identity cannot be
+    overridden with a mutable upstream ref or individual toolchain variables.
     """
     root = Path(root).resolve()
     config = root / "config"
@@ -254,22 +275,38 @@ def load_profile(root=HERE, profile_id=None):
             "openImageIOPort",
             "patchIds",
         },
+        {"channel", "gpuBackend", "platforms"},
     )
     version = profile["colmapVersion"]
     revision = profile["runtimeRevision"]
     integer(revision, 1, "runtime revision")
-    require(
-        profile_id == f"{version}-runtime.{revision}",
-        "Profile ID does not match its version/revision",
-    )
     require(
         profile["upstreamRepository"] == "https://github.com/colmap/colmap.git",
         "Unexpected COLMAP upstream repository",
     )
     hash_value(profile["upstreamCommit"], 40, "COLMAP upstream commit")
     hash_value(profile["vcpkgRegistryBaseline"], 40, "vcpkg registry baseline")
+    experimental = profile.get("channel") == "experimental"
+    if experimental:
+        require(
+            profile.get("gpuBackend") == "hip"
+            and profile.get("platforms") == ["windows", "linux"]
+            and profile_id
+            == f"{version}-{profile['upstreamCommit'][:8]}-hip-experimental.{revision}",
+            "Invalid experimental HIP profile",
+        )
+    else:
+        require(
+            not set(profile) & {"channel", "gpuBackend", "platforms"}
+            and profile_id == f"{version}-runtime.{revision}",
+            "Profile ID does not match its version/revision",
+        )
     adapter_id = identifier(profile["compatibilityAdapter"])
     get_adapter(adapter_id, version)
+    require(
+        (adapter_id == "colmap_4_3_dev_hip") == experimental,
+        "Compatibility adapter and GPU backend disagree",
+    )
 
     toolchain = named_config(
         config / "toolchains",
@@ -281,8 +318,7 @@ def load_profile(root=HERE, profile_id=None):
             "ccacheVersion",
             "architectures",
             "tools",
-            "cuda",
-            "macosDependencies",
+            *({"hip"} if experimental else {"cuda", "macosDependencies"}),
         },
     )
     hash_value(toolchain["vcpkgCommit"], 40, "vcpkg tool commit")
@@ -307,11 +343,16 @@ def load_profile(root=HERE, profile_id=None):
     extra = string_list(
         profile["macosExtraDependencies"], "macosExtraDependencies"
     )
-    mac = toolchain["macosDependencies"]
-    require(
-        isinstance(mac, dict) and set(mac) == {"deploymentTarget", "libomp"},
-        "Invalid macOS toolchain dependencies",
-    )
+    if experimental:
+        require(not extra, "HIP profile must not contain macOS dependencies")
+        validate_hip_lock(toolchain)
+    else:
+        mac = toolchain["macosDependencies"]
+        require(
+            isinstance(mac, dict)
+            and set(mac) == {"deploymentTarget", "libomp"},
+            "Invalid macOS toolchain dependencies",
+        )
 
     port = profile["openImageIOPort"]
     require(
@@ -377,7 +418,7 @@ def load_profile(root=HERE, profile_id=None):
                 for k in ("version", "basePortTree", "basePortVersion")
             )
             and set(string_list(entry["platforms"], "patch platforms"))
-            == set(PLATFORMS)
+            == set(profile.get("platforms", PLATFORMS))
             and string_list(entry["requiredChecks"], "patch requiredChecks")
             == ["xmp-rational-focal-length"],
             f"Patch is incompatible with the selected OpenImageIO port: {patch_id}",
@@ -409,7 +450,11 @@ def load_profile(root=HERE, profile_id=None):
         },
         "openImageIOPatch": {"vcpkg": selected},
         **toolchain,
-        "macosDependencies": {**mac, "extraDependencies": extra},
+        **(
+            {k: profile[k] for k in ("channel", "gpuBackend", "platforms")}
+            if experimental
+            else {"macosDependencies": {**mac, "extraDependencies": extra}}
+        ),
         **resources,
         "disabledFeatures": disabled,
     }
@@ -422,3 +467,185 @@ def load_profile(root=HERE, profile_id=None):
         tuple(patch_ids),
         lock,
     )
+
+
+def validate_hip_lock(toolchain):
+    hip = toolchain["hip"]
+    require(
+        isinstance(hip, dict)
+        and set(hip)
+        == {
+            "release",
+            "components",
+            "manager",
+            "wheels",
+            "licenses",
+            "identities",
+            "sysdeps",
+            "windowsOpenMP",
+        },
+        "Invalid HIP SDK lock",
+    )
+    arches = string_list(toolchain["architectures"], "HIP architectures")
+    omp = hip["windowsOpenMP"]
+    require(
+        set(omp) == {"version", "openmp", "cmake"},
+        "Invalid source-built Windows OpenMP lock",
+    )
+    for component in ("openmp", "cmake"):
+        entry = omp[component]
+        require(
+            entry["url"]
+            == f"https://github.com/llvm/llvm-project/releases/download/llvmorg-{omp['version']}/{component}-{omp['version']}.src.tar.xz",
+            "Unexpected Windows OpenMP source",
+        )
+        hash_value(entry["sha256"], 64, "Windows OpenMP SHA-256")
+    require(
+        bool(arches)
+        and all(re.fullmatch(r"gfx[0-9a-f]+", arch) for arch in arches),
+        "Invalid HIP architecture",
+    )
+    require(
+        re.fullmatch(r"\d+\.\d+\.\d+", hip["release"])
+        and set(hip["components"]) == {"hip", "hiprand", "rocrand", "llvm"}
+        and all(
+            re.fullmatch(r"\d+\.\d+\.\d+", v)
+            for v in hip["components"].values()
+        ),
+        "Invalid HIP component version",
+    )
+    require(
+        set(toolchain["tools"]) == {"windows", "linux"}
+        and set(hip["wheels"])
+        == set(hip["identities"])
+        == {"windows", "linux"},
+        "HIP SDK must have two platform locks",
+    )
+    index = "https://stable.repo.amd.com/rocm/core/whl-next/"
+    validate_hip_download(
+        hip["manager"], index + f"rocm/rocm-{hip['release']}.tar.gz"
+    )
+    for platform, wheels in hip["wheels"].items():
+        require(
+            set(wheels)
+            == {"core", "devel", "libraries", *(f"device-{a}" for a in arches)},
+            "Incomplete or mixed HIP SDK wheel set",
+        )
+        tag = "win_amd64" if platform == "windows" else "linux_x86_64"
+        for component, entry in wheels.items():
+            package = "rocm-sdk-" + component
+            filename = f"{package.replace('-', '_')}-{hip['release']}-py3-none-{tag}.whl"
+            validate_hip_download(entry, index + package + "/" + filename)
+            if component.startswith("device-"):
+                files = entry.get("deviceFiles", [])
+                arch = component.removeprefix("device-")
+                require(
+                    files
+                    and any(
+                        f["path"]
+                        == f"_rocm_sdk_libraries/.kpack/rand_lib_{arch}.kpack"
+                        for f in files
+                    ),
+                    f"Missing rocRAND device data for {arch}",
+                )
+                for file in files:
+                    require(
+                        re.fullmatch(
+                            r"_rocm_sdk_(?:core|libraries)/\.kpack/[a-zA-Z0-9_.-]+\.kpack",
+                            file["path"],
+                        ),
+                        "Unsafe ROCm device file path",
+                    )
+                    hash_value(file["sha256"], 64, "ROCm device file SHA-256")
+                    integer(file["bytes"], 1, "ROCm device file size")
+    require(
+        isinstance(hip["licenses"], dict) and hip["licenses"],
+        "Missing ROCm license lock",
+    )
+    for entry in hip["licenses"].values():
+        require(
+            entry["url"].startswith("https://raw.githubusercontent.com/ROCm/"),
+            "ROCm license must come from the official component source",
+        )
+        hash_value(entry["sha256"], 64, "ROCm license SHA-256")
+        integer(entry["bytes"], 1, "ROCm license size")
+    for identity in hip["identities"].values():
+        require(
+            set(identity)
+            == {"theRockCommit", "sourceCommits", "hipVersion", "hipGitHash"},
+            "Invalid HIP SDK identity",
+        )
+        hash_value(identity["theRockCommit"], 40, "TheRock commit")
+        require(
+            set(identity["sourceCommits"])
+            == {"rocm-systems", "rocm-libraries", "llvm-project"},
+            "Missing ROCm source pins",
+        )
+        for commit in identity["sourceCommits"].values():
+            hash_value(commit, 40, "ROCm source commit")
+        require(
+            re.fullmatch(r"\d+\.\d+\.\d+", identity["hipVersion"])
+            and re.fullmatch(r"[0-9a-f]{7,40}", identity["hipGitHash"]),
+            "Invalid HIP header identity",
+        )
+    require(
+        set(hip["sysdeps"])
+        == {
+            "zlib",
+            "zstd",
+            "elfutils",
+            "libdrm",
+            "numactl",
+            "bzip2",
+            "liblzma",
+        },
+        "Missing Linux ROCm private dependency license",
+    )
+    for entry in hip["sysdeps"].values():
+        require(
+            entry["url"].startswith(
+                "https://rocm-third-party-deps.s3.us-east-2.amazonaws.com/"
+            )
+            and entry["recipe"].startswith(
+                "https://github.com/ROCm/TheRock/tree/"
+            ),
+            "Unexpected ROCm private dependency source",
+        )
+        hash_value(entry["sha256"], 64, "ROCm private dependency SHA-256")
+        integer(entry["bytes"], 1, "ROCm private dependency size")
+        files = string_list(entry["licenseFiles"], "private dependency notices")
+        require(
+            files
+            and all(
+                not PurePosixPath(f).is_absolute()
+                and ".." not in PurePosixPath(f).parts
+                and "\\" not in f
+                for f in files
+            ),
+            "Unsafe private dependency notices",
+        )
+
+
+def validate_hip_download(entry, url):
+    require(entry.get("url") == url, "Unexpected official ROCm download")
+    hash_value(entry.get("sha256"), 64, "ROCm archive SHA-256")
+    integer(entry.get("bytes"), 1, "ROCm archive size")
+
+
+def build_matrix(profile, selection):
+    require(
+        selection == "all" or selection in profile.platforms,
+        f"Platform {selection} is unavailable in {profile.id}",
+    )
+    runners = {
+        "windows": "windows-2022",
+        "linux": "ubuntu-22.04",
+        "macos": "macos-15",
+    }
+    return {
+        "include": [
+            {"platform": p, "runner": runners[p]}
+            for p in profile.platforms
+            if selection in ("all", p)
+        ]
+    }

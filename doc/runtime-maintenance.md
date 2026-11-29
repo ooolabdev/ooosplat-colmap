@@ -13,15 +13,19 @@ scripts/runtime/
   config/
     active-profile.json
     profiles/4.2.1-runtime.2.json
+    profiles/4.3.0.dev0-66c958b2-hip-experimental.1.json
     toolchains/cuda-13.2-cmake-4.3.2-v1.json
+    toolchains/rocm-10.1-cmake-4.3.2-v1.json
     resources/runtime-assets-v1.json
-  compat/colmap_4_2.py
+  compat/colmap_4_2.py / colmap_4_3_dev_hip.py
   patches/series.json
   patches/openimageio-3.1.14.0-xmp-rational.patch
-  runtime.py / bundle.py / smoke.py / release.py
+  runtime.py / bundle.py / smoke.py / release.py / hip.py / hip_smoke.py
 ```
 
-`active-profile.json` 指定当前发布配置。发布配置记录官方版本、源码 SHA、运行时
+`active-profile.json` 指定当前默认稳定配置。不同发布配置共存于 `main`，不为 HIP 实验版创建独立分支。
+手动构建和发布的 `profile` 输入显式选择配置；本地通过 `COLMAP_RUNTIME_PROFILE` 选择。
+发布配置记录官方版本、源码 SHA、运行时
 修订号、显式兼容适配器、功能开关、macOS 额外依赖、vcpkg registry baseline、
 锁定的 OpenImageIO 基础 port 和启用的补丁 ID，并引用工具链与资源配置。
 工具链配置包含全部官方下载地址与摘要、CUDA 组件及架构、编译工具版本、vcpkg
@@ -63,9 +67,10 @@ python -c "import sys,json; sys.path.insert(0,'scripts/runtime'); from config im
    不代表任意新版本都已兼容；4.3 等不同接口版本须先增加经审核的适配器。
    适配器负责版本/CMake 检查、CLI 参数、SQLite 相机/特征/匹配读取及 pair ID 解码。
    回归测试的期望数值、蒙版和闭环验收标准保持独立，不能为通过升级而任意降低。
-5. 按下一节核对依赖补丁，更新 `active-profile.json` 的 `profileId` 为候选配置，
-   运行 Ruff 和脚本单元测试。随后经确认手动触发 `COLMAP runtime build` 的 `platform=all`。
-   三平台实际编译、打包和重新解压验收成功后才能报告构建成功。
+5. 按下一节核对依赖补丁，把候选配置加入构建与发布工作流的 `profile` 选项，
+   运行 Ruff 和脚本单元测试。随后手动选择候选 `profile` 与 `platform=all`。
+   正式版须三平台实际编译、打包和重新解压验收成功；实验版须其声明的全部平台通过。
+   只有完成稳定版本升级验收后才同步 `active-profile.json` 和两个工作流默认值。
 
 依赖缓存依据实际工具链、上游依赖 manifest/overlay、registry baseline、基础 port、
 补丁及构建配方计算，不以发布编号或 fork commit 为无条件失效因素。兼容的依赖配置
@@ -88,17 +93,16 @@ port-version 校验。补丁版本变化或不适用时构建失败，不自动�
   仅在真实验收证明官方修复生效后，才可交付不带本地补丁的新运行包。旧补丁与旧配置仍保留。
 
 目前只有 OpenImageIO vcpkg port 修复机制；没有通用 COLMAP 算法源码补丁执行器。
-未来较大的 GPU 后端开发应单独保持实验分支。
+AMD HIP 支持直接使用官方开发提交中的现有实现，独立工具链、适配器和发布身份均保存在 `main`。
+不把 HIP 修改混进稳定版的源码、依赖缓存或 Release 标签。详见 [AMD 实验版](runtime-amd-experimental.md)。
 
 ## 复现、验证与发布
 
 继续使用 [运行包分发说明](runtime-distribution.md) 中已有的 `runtime.py` 分阶段命令、
-独立短目录、手动 Actions 构建及 Release 入口。无需新的工作流输入或发布接口。
-本阶段 Release 仍按当前活动配置校验归档；历史归档对应的配置选择增强留待后续。
-要发布之前已验收的候选版本，使用相匹配的发布配置/构建分支；不要在发布前悄悄切换活动配置。
-发布仍只使用同一次成功构建的三平台原归档，不重新编译或覆盖已有版本。
-手动运行 Release 时，将 `runtime_revision` 显式设为该配置的 `runtimeRevision`；
-切换到新的官方版本后，不应沿用旧工作流表单中的默认修订号。
+独立短目录、手动 Actions 构建及 Release 入口。在两个入口选择同一个 `profile`。
+发布只使用同一次成功构建、同一尝试编号和同一配置的所有原归档，不重新编译或覆盖已有版本。
+`runtime_revision` 留空时使用该配置中的修订号；填写时必须精确匹配。
+AMD 实验版发布时标记为 pre-release 且不设为 Latest，稳定版的正式发布规则不变。
 
 CUDA 元数据测试样本保持官方原始字节。`tests/fixtures/.gitattributes` 禁止 Git
 对它们执行 LF/CRLF 转换；完整下载哈希和不同换行形式的解析测试仍是两个独立要求。

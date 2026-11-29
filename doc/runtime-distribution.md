@@ -1,6 +1,9 @@
 <!-- SPDX-License-Identifier: BSD-3-Clause -->
 # COLMAP 4.2.1 预编译运行包
 
+本文面向默认 CUDA/Caspar 稳定配置。若需要测试 AMD GPU，请使用同一仓库 `main` 上
+独立的 [HIP 实验配置](runtime-amd-experimental.md)，不要将实验包视为正式版替换。
+
 本 fork 维护构建、验证与分发流程。上游算法源码和 Caspar 生成文件保持原样。
 COLMAP 上游版本仍为 `4.2.1`；当前待构建的打包修订版本为 `runtime.2`，
 包含 [OpenImageIO XMP 分数焦距修复](runtime-focal-fix.md)。`runtime.2` 尚未完成真实三平台编译与解压验收。

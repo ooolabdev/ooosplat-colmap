@@ -1,0 +1,541 @@
+{
+  "schemaVersion": 1,
+  "id": "rocm-10.1-cmake-4.3.2-v1",
+  "vcpkgCommit": "c748cb44f2a435fcf015c35225c9d5545fe0021c",
+  "cmakeVersion": "4.3.2",
+  "ninjaVersion": "1.12.1",
+  "ccacheVersion": "4.13.6",
+  "architectures": [
+    "gfx1030",
+    "gfx1100",
+    "gfx1101",
+    "gfx1102",
+    "gfx1103",
+    "gfx1150",
+    "gfx1151",
+    "gfx1152",
+    "gfx1153",
+    "gfx1200",
+    "gfx1201"
+  ],
+  "tools": {
+    "windows": {
+      "cmake": {
+        "url": "https://github.com/Kitware/CMake/releases/download/v4.3.2/cmake-4.3.2-windows-x86_64.zip",
+        "sha256": "83d20c23f5c5f64b3b328785e35b23c532e33057a97ed6294acaca3781b78a01"
+      },
+      "ninja": {
+        "url": "https://github.com/ninja-build/ninja/releases/download/v1.12.1/ninja-win.zip",
+        "sha256": "f550fec705b6d6ff58f2db3c374c2277a37691678d6aba463adcbb129108467a"
+      },
+      "ccache": {
+        "url": "https://github.com/ccache/ccache/releases/download/v4.13.6/ccache-4.13.6-windows-x86_64.zip",
+        "sha256": "3d7cebb05850ad704e197b3f1d3f0f924ab6c9fdfc561578e146184fe9d89380"
+      }
+    },
+    "linux": {
+      "cmake": {
+        "url": "https://github.com/Kitware/CMake/releases/download/v4.3.2/cmake-4.3.2-linux-x86_64.tar.gz",
+        "sha256": "791ae3604841ca03cb3889a3ad89165346e4b180ae3448efd4b0caa9ef46d245"
+      },
+      "ninja": {
+        "url": "https://github.com/ninja-build/ninja/releases/download/v1.12.1/ninja-linux.zip",
+        "sha256": "6f98805688d19672bd699fbbfa2c2cf0fc054ac3df1f0e6a47664d963d530255"
+      },
+      "ccache": {
+        "url": "https://github.com/ccache/ccache/releases/download/v4.13.6/ccache-4.13.6-linux-x86_64-glibc.tar.xz",
+        "sha256": "508b2a1217dc6e04a23e967c7b95a0fb45d8a7e16fde9e180919698f2e2be060"
+      }
+    }
+  },
+  "hip": {
+    "release": "10.1.0",
+    "components": {
+      "hip": "7.16.0",
+      "hiprand": "3.4.0",
+      "rocrand": "5.0.0",
+      "llvm": "24.0.0"
+    },
+    "manager": {
+      "url": "https://stable.repo.amd.com/rocm/core/whl-next/rocm/rocm-10.1.0.tar.gz",
+      "sha256": "e6616e62ebd1324031681e6e59349d46ee4f143a8d8f4f901a91c35c993041fc",
+      "bytes": 27536
+    },
+    "wheels": {
+      "linux": {
+        "core": {
+          "bytes": 419364838,
+          "sha256": "a1a2433334ac61a526c6bae2f58f6bbc9b525f5a9e008e76a1a48d07f64f0703",
+          "url": "https://stable.repo.amd.com/rocm/core/whl-next/rocm-sdk-core/rocm_sdk_core-10.1.0-py3-none-linux_x86_64.whl"
+        },
+        "devel": {
+          "bytes": 697514177,
+          "sha256": "05ae5a21df8909c37e692dd74477ce58b083a740be8b3d857b43ab0808ef4a1a",
+          "url": "https://stable.repo.amd.com/rocm/core/whl-next/rocm-sdk-devel/rocm_sdk_devel-10.1.0-py3-none-linux_x86_64.whl"
+        },
+        "device-gfx1030": {
+          "bytes": 482911533,
+          "deviceFiles": [
+            {
+              "bytes": 3154754,
+              "path": "_rocm_sdk_libraries/.kpack/rand_lib_gfx1030.kpack",
+              "sha256": "094f33d413f0256adc255da0b15bdfab4822d777f88656403b4f732840d18572"
+            }
+          ],
+          "sha256": "fd369f1965395be4775758edd48a45032af35b8c15a01f14e5983918bdca60a4",
+          "url": "https://stable.repo.amd.com/rocm/core/whl-next/rocm-sdk-device-gfx1030/rocm_sdk_device_gfx1030-10.1.0-py3-none-linux_x86_64.whl"
+        },
+        "device-gfx1100": {
+          "bytes": 233374792,
+          "deviceFiles": [
+            {
+              "bytes": 3256019,
+              "path": "_rocm_sdk_libraries/.kpack/rand_lib_gfx1100.kpack",
+              "sha256": "256ed87df98e43e3dcf780e513fb298b9c1083077b3a51bc559770ece95b37bc"
+            }
+          ],
+          "sha256": "55fc9d7505c78178060d11bc8dc44b52b3e715f319bd61dd7e7f37c5bec2a94d",
+          "url": "https://stable.repo.amd.com/rocm/core/whl-next/rocm-sdk-device-gfx1100/rocm_sdk_device_gfx1100-10.1.0-py3-none-linux_x86_64.whl"
+        },
+        "device-gfx1101": {
+          "bytes": 227269260,
+          "deviceFiles": [
+            {
+              "bytes": 3241751,
+              "path": "_rocm_sdk_libraries/.kpack/rand_lib_gfx1101.kpack",
+              "sha256": "a5cbff53b21e5ca8a841a13b5c8d26fce2c892140a935446a38cdea1474b1749"
+            }
+          ],
+          "sha256": "518834a7706da3f448a780d6ec0f96c2d3b4246b6e2b7cc503a5ee219c786b13",
+          "url": "https://stable.repo.amd.com/rocm/core/whl-next/rocm-sdk-device-gfx1101/rocm_sdk_device_gfx1101-10.1.0-py3-none-linux_x86_64.whl"
+        },
+        "device-gfx1102": {
+          "bytes": 225388997,
+          "deviceFiles": [
+            {
+              "bytes": 3240072,
+              "path": "_rocm_sdk_libraries/.kpack/rand_lib_gfx1102.kpack",
+              "sha256": "56fda9af752af021ba03ea185ca6807cdaa70db716069a7fb17364e06b91d51e"
+            }
+          ],
+          "sha256": "c621497b31bba1551f725e9ae0d39406355163852a56add2e5c73ce9ea295abe",
+          "url": "https://stable.repo.amd.com/rocm/core/whl-next/rocm-sdk-device-gfx1102/rocm_sdk_device_gfx1102-10.1.0-py3-none-linux_x86_64.whl"
+        },
+        "device-gfx1103": {
+          "bytes": 58810118,
+          "deviceFiles": [
+            {
+              "bytes": 3221034,
+              "path": "_rocm_sdk_libraries/.kpack/rand_lib_gfx1103.kpack",
+              "sha256": "4453d0879965a459269e157404e87f5f9b9933b36c9d5ea0dc7cf683f50b3e7a"
+            }
+          ],
+          "sha256": "5e16f96cba40ec56cf2f6080e2e94f70c93f6875594acf5c5a536b8206e31001",
+          "url": "https://stable.repo.amd.com/rocm/core/whl-next/rocm-sdk-device-gfx1103/rocm_sdk_device_gfx1103-10.1.0-py3-none-linux_x86_64.whl"
+        },
+        "device-gfx1150": {
+          "bytes": 155303000,
+          "deviceFiles": [
+            {
+              "bytes": 3280368,
+              "path": "_rocm_sdk_libraries/.kpack/rand_lib_gfx1150.kpack",
+              "sha256": "43a77e75a30aa8cdc2fc3f97aafd28c7ad741ece8a8190cde6c207b89c142ace"
+            }
+          ],
+          "sha256": "aee780f79922bc2cc21803ef6fe528b1882523fcc4a27bde5d389df09b9b7529",
+          "url": "https://stable.repo.amd.com/rocm/core/whl-next/rocm-sdk-device-gfx1150/rocm_sdk_device_gfx1150-10.1.0-py3-none-linux_x86_64.whl"
+        },
+        "device-gfx1151": {
+          "bytes": 177774184,
+          "deviceFiles": [
+            {
+              "bytes": 3236367,
+              "path": "_rocm_sdk_libraries/.kpack/rand_lib_gfx1151.kpack",
+              "sha256": "bd09b54a1333212c8e50afc72025202f21976c3e0de74e8400837cf5114a04d0"
+            }
+          ],
+          "sha256": "e4e4d9b9a5020d0b971aec956f024514ced3ba80857aad7c42ef57bee9ebba5f",
+          "url": "https://stable.repo.amd.com/rocm/core/whl-next/rocm-sdk-device-gfx1151/rocm_sdk_device_gfx1151-10.1.0-py3-none-linux_x86_64.whl"
+        },
+        "device-gfx1152": {
+          "bytes": 155150763,
+          "deviceFiles": [
+            {
+              "bytes": 3221943,
+              "path": "_rocm_sdk_libraries/.kpack/rand_lib_gfx1152.kpack",
+              "sha256": "65662049c068004ecaa9e37e3ba2c2daa06d9f4eaaa4fae61828b79580507934"
+            }
+          ],
+          "sha256": "e070fe1682572d32f60afca8220329636929a6c1d3c2638266a06be449fd20fb",
+          "url": "https://stable.repo.amd.com/rocm/core/whl-next/rocm-sdk-device-gfx1152/rocm_sdk_device_gfx1152-10.1.0-py3-none-linux_x86_64.whl"
+        },
+        "device-gfx1153": {
+          "bytes": 155302956,
+          "deviceFiles": [
+            {
+              "bytes": 3221141,
+              "path": "_rocm_sdk_libraries/.kpack/rand_lib_gfx1153.kpack",
+              "sha256": "05bb4233519d564dc1bed4dcbeb164409e8b7fa9ee6b1e24ecc774fdbca1e003"
+            }
+          ],
+          "sha256": "5ee81c972a4314a8c8ba0e492dfe0f4a7bd760dc20515d535b7bd7df5a696b1c",
+          "url": "https://stable.repo.amd.com/rocm/core/whl-next/rocm-sdk-device-gfx1153/rocm_sdk_device_gfx1153-10.1.0-py3-none-linux_x86_64.whl"
+        },
+        "device-gfx1200": {
+          "bytes": 405199317,
+          "deviceFiles": [
+            {
+              "bytes": 3229547,
+              "path": "_rocm_sdk_libraries/.kpack/rand_lib_gfx1200.kpack",
+              "sha256": "dcdd11c2ec192ee278e8fc2ef2cf3ec90af73f1e6ccf5eff934f52b8f734bcc5"
+            }
+          ],
+          "sha256": "60433865c41a1a0cf25f1ecf850b8109c11385d8fdb16b229efbc314f77906b1",
+          "url": "https://stable.repo.amd.com/rocm/core/whl-next/rocm-sdk-device-gfx1200/rocm_sdk_device_gfx1200-10.1.0-py3-none-linux_x86_64.whl"
+        },
+        "device-gfx1201": {
+          "bytes": 343467033,
+          "deviceFiles": [
+            {
+              "bytes": 3375616,
+              "path": "_rocm_sdk_libraries/.kpack/rand_lib_gfx1201.kpack",
+              "sha256": "da8d0850e45c68c132c4c189773c51e4c8362deebb070b618241b92fcf0b891e"
+            }
+          ],
+          "sha256": "78e4360ff25872598563acf4bccaab2360e9f837601c74cf273640ad395cbe01",
+          "url": "https://stable.repo.amd.com/rocm/core/whl-next/rocm-sdk-device-gfx1201/rocm_sdk_device_gfx1201-10.1.0-py3-none-linux_x86_64.whl"
+        },
+        "libraries": {
+          "bytes": 260814462,
+          "sha256": "ffb36d5e1d97e96c191052a10c39a1a7a4ddb4da4a88d3166ab4bf7bfdb94cf6",
+          "url": "https://stable.repo.amd.com/rocm/core/whl-next/rocm-sdk-libraries/rocm_sdk_libraries-10.1.0-py3-none-linux_x86_64.whl"
+        }
+      },
+      "windows": {
+        "core": {
+          "bytes": 776978384,
+          "sha256": "b12f1c4cde14ed1cd8864006d17586c6b1e6a4e4695b9597cfe04ed7715e952f",
+          "url": "https://stable.repo.amd.com/rocm/core/whl-next/rocm-sdk-core/rocm_sdk_core-10.1.0-py3-none-win_amd64.whl"
+        },
+        "devel": {
+          "bytes": 246071895,
+          "sha256": "58847f1b2b30f9194188c38de6f9f3c71b8fdf6a10a203e8e7ec73d34a5c0c7e",
+          "url": "https://stable.repo.amd.com/rocm/core/whl-next/rocm-sdk-devel/rocm_sdk_devel-10.1.0-py3-none-win_amd64.whl"
+        },
+        "device-gfx1030": {
+          "bytes": 55388018,
+          "deviceFiles": [
+            {
+              "bytes": 3131886,
+              "path": "_rocm_sdk_libraries/.kpack/rand_lib_gfx1030.kpack",
+              "sha256": "11e1224ce2cff5805ae8c210ff9d639c1911b73b7a145ebe6d7469a19a291b19"
+            }
+          ],
+          "sha256": "f7c850ae8f17de48d9df65ada67eba09cfa75c78a602e81b518398b7b1f0ff0c",
+          "url": "https://stable.repo.amd.com/rocm/core/whl-next/rocm-sdk-device-gfx1030/rocm_sdk_device_gfx1030-10.1.0-py3-none-win_amd64.whl"
+        },
+        "device-gfx1100": {
+          "bytes": 201201815,
+          "deviceFiles": [
+            {
+              "bytes": 3236725,
+              "path": "_rocm_sdk_libraries/.kpack/rand_lib_gfx1100.kpack",
+              "sha256": "77bda14b17916f21a613e38d65fc271bc69c99defbdd2ebecf1111808186750f"
+            }
+          ],
+          "sha256": "89b6fc9b76c0ea8cbf437e53c5bf0cd992a2f642ec6ddd34829a94f07f89b0b0",
+          "url": "https://stable.repo.amd.com/rocm/core/whl-next/rocm-sdk-device-gfx1100/rocm_sdk_device_gfx1100-10.1.0-py3-none-win_amd64.whl"
+        },
+        "device-gfx1101": {
+          "bytes": 196911954,
+          "deviceFiles": [
+            {
+              "bytes": 3235942,
+              "path": "_rocm_sdk_libraries/.kpack/rand_lib_gfx1101.kpack",
+              "sha256": "2fb117c3c60649adcb61c55add6801087cba980ac1b80acbf378b87e03278e09"
+            }
+          ],
+          "sha256": "ac33a8e1e4b23a93a28f8f5770dd7b07c40d7591db1046210be10aa53dca30d7",
+          "url": "https://stable.repo.amd.com/rocm/core/whl-next/rocm-sdk-device-gfx1101/rocm_sdk_device_gfx1101-10.1.0-py3-none-win_amd64.whl"
+        },
+        "device-gfx1102": {
+          "bytes": 194129369,
+          "deviceFiles": [
+            {
+              "bytes": 3220752,
+              "path": "_rocm_sdk_libraries/.kpack/rand_lib_gfx1102.kpack",
+              "sha256": "9eb32f0381c4cab9c8e1d23f18beffa4fb6b2e0b02187095ac0bf9217ffb4de1"
+            }
+          ],
+          "sha256": "eef6cd62c3795517ff5c003c39c6d25c2f6f3b8340e90046d83b985f7e533de5",
+          "url": "https://stable.repo.amd.com/rocm/core/whl-next/rocm-sdk-device-gfx1102/rocm_sdk_device_gfx1102-10.1.0-py3-none-win_amd64.whl"
+        },
+        "device-gfx1103": {
+          "bytes": 59798288,
+          "deviceFiles": [
+            {
+              "bytes": 3219865,
+              "path": "_rocm_sdk_libraries/.kpack/rand_lib_gfx1103.kpack",
+              "sha256": "3cb8eb92d86297145ce7e0aed269f4cae14a5e9005dfc4f95ffdcc09fee1546a"
+            }
+          ],
+          "sha256": "3a74b6a13c6efd3d282337ebdd1dd4e7021a94b0bb8de9e158572ab457e98520",
+          "url": "https://stable.repo.amd.com/rocm/core/whl-next/rocm-sdk-device-gfx1103/rocm_sdk_device_gfx1103-10.1.0-py3-none-win_amd64.whl"
+        },
+        "device-gfx1150": {
+          "bytes": 142761103,
+          "deviceFiles": [
+            {
+              "bytes": 3220869,
+              "path": "_rocm_sdk_libraries/.kpack/rand_lib_gfx1150.kpack",
+              "sha256": "d955810829c9dcce5993558b2a9b4ae08f9002e8324ee80e14999005f7539ae8"
+            }
+          ],
+          "sha256": "d3d6062fe53ef4a8cdd1f633cf49f20639087e2382316da9fcb8af0a7d11cd04",
+          "url": "https://stable.repo.amd.com/rocm/core/whl-next/rocm-sdk-device-gfx1150/rocm_sdk_device_gfx1150-10.1.0-py3-none-win_amd64.whl"
+        },
+        "device-gfx1151": {
+          "bytes": 147106791,
+          "deviceFiles": [
+            {
+              "bytes": 3235192,
+              "path": "_rocm_sdk_libraries/.kpack/rand_lib_gfx1151.kpack",
+              "sha256": "abc2de4a1d221399cf9eaba0f02c6a4f92b5729d2cd51d115fcfe6f0305fcd05"
+            }
+          ],
+          "sha256": "fae4c7c597a632dbc73ad6f986c0554fce951e4d85900ff7c61102004a06fcda",
+          "url": "https://stable.repo.amd.com/rocm/core/whl-next/rocm-sdk-device-gfx1151/rocm_sdk_device_gfx1151-10.1.0-py3-none-win_amd64.whl"
+        },
+        "device-gfx1152": {
+          "bytes": 142655457,
+          "deviceFiles": [
+            {
+              "bytes": 3219247,
+              "path": "_rocm_sdk_libraries/.kpack/rand_lib_gfx1152.kpack",
+              "sha256": "37b8eb25d9a43ca7c79ff74c566d8d8a7c200d2eca2fb9e7dc63cdd0137674d3"
+            }
+          ],
+          "sha256": "8891252b987b9f954d27402c6e641be15bf0b4c77429810b29341766258f4189",
+          "url": "https://stable.repo.amd.com/rocm/core/whl-next/rocm-sdk-device-gfx1152/rocm_sdk_device_gfx1152-10.1.0-py3-none-win_amd64.whl"
+        },
+        "device-gfx1153": {
+          "bytes": 142815059,
+          "deviceFiles": [
+            {
+              "bytes": 3219781,
+              "path": "_rocm_sdk_libraries/.kpack/rand_lib_gfx1153.kpack",
+              "sha256": "a07f4dfe0a5d0f7ac226e01f8526b237a587467f6843dec7f9e67971052b7020"
+            }
+          ],
+          "sha256": "4d9271f3883a3ec94ed022446f2517aafde49df28d411591ce52367f69153f1c",
+          "url": "https://stable.repo.amd.com/rocm/core/whl-next/rocm-sdk-device-gfx1153/rocm_sdk_device_gfx1153-10.1.0-py3-none-win_amd64.whl"
+        },
+        "device-gfx1200": {
+          "bytes": 378463821,
+          "deviceFiles": [
+            {
+              "bytes": 3224657,
+              "path": "_rocm_sdk_libraries/.kpack/rand_lib_gfx1200.kpack",
+              "sha256": "72c788b908db50910dae5995869e11142e9cb767d502302b6ba6172373f08429"
+            }
+          ],
+          "sha256": "8b670bee24ca4fc6c13c1eb58e9c6c39929913107ce00a8661c4db9d3e39d9fa",
+          "url": "https://stable.repo.amd.com/rocm/core/whl-next/rocm-sdk-device-gfx1200/rocm_sdk_device_gfx1200-10.1.0-py3-none-win_amd64.whl"
+        },
+        "device-gfx1201": {
+          "bytes": 314133708,
+          "deviceFiles": [
+            {
+              "bytes": 3224681,
+              "path": "_rocm_sdk_libraries/.kpack/rand_lib_gfx1201.kpack",
+              "sha256": "a0038f7268f1d41e24d56506aaf83bda455afd0a346c5e5ce0d24065e4bfd2db"
+            }
+          ],
+          "sha256": "56085e8f865b6b96c230fe8d1731074103553d0d958a31be13907d01e558fd0e",
+          "url": "https://stable.repo.amd.com/rocm/core/whl-next/rocm-sdk-device-gfx1201/rocm_sdk_device_gfx1201-10.1.0-py3-none-win_amd64.whl"
+        },
+        "libraries": {
+          "bytes": 118645973,
+          "sha256": "0c34bafbb4aa626cc710d8b130bb314f591194c3d79eeb5892b755ea0be06159",
+          "url": "https://stable.repo.amd.com/rocm/core/whl-next/rocm-sdk-libraries/rocm_sdk_libraries-10.1.0-py3-none-win_amd64.whl"
+        }
+      }
+    },
+    "licenses": {
+      "clr": {
+        "bytes": 1080,
+        "sha256": "b185aaa652b0bf066c37a0d6314ce4bf4521e4a3c9bf46edd2f6a777ac522223",
+        "url": "https://raw.githubusercontent.com/ROCm/rocm-systems/7da43026e4f2ef7600433c38c820732f7a205d22/projects/clr/LICENSE.md"
+      },
+      "comgr": {
+        "bytes": 15014,
+        "sha256": "6ad4983498652cb8c73c70a705a0d9175c5e3ff5db93c799d8e09557a04af140",
+        "url": "https://raw.githubusercontent.com/ROCm/llvm-project/d6f6cb691863e9258034ab48c1dfce21689d5606/amd/comgr/LICENSE.txt"
+      },
+      "hip": {
+        "bytes": 1080,
+        "sha256": "b185aaa652b0bf066c37a0d6314ce4bf4521e4a3c9bf46edd2f6a777ac522223",
+        "url": "https://raw.githubusercontent.com/ROCm/rocm-systems/7da43026e4f2ef7600433c38c820732f7a205d22/projects/hip/LICENSE.md"
+      },
+      "hiprand": {
+        "bytes": 1080,
+        "sha256": "b185aaa652b0bf066c37a0d6314ce4bf4521e4a3c9bf46edd2f6a777ac522223",
+        "url": "https://raw.githubusercontent.com/ROCm/rocm-libraries/39d8d60365d2272a5366f76ccb3bfba24b219eaf/projects/hiprand/LICENSE.md"
+      },
+      "hsa": {
+        "bytes": 1748,
+        "sha256": "ffa5a77ce21419e276bd9068faec94333128e49e1c95426d9c1d35435e8fe835",
+        "url": "https://raw.githubusercontent.com/ROCm/rocm-systems/7da43026e4f2ef7600433c38c820732f7a205d22/projects/rocr-runtime/LICENSE.txt"
+      },
+      "kpack": {
+        "bytes": 1076,
+        "sha256": "e071e8c7d920817b6415f4b87c115c6aefafe137e36843b3723f28dde5f484c3",
+        "url": "https://raw.githubusercontent.com/ROCm/rocm-systems/7da43026e4f2ef7600433c38c820732f7a205d22/shared/kpack/LICENSE"
+      },
+      "llvm": {
+        "bytes": 15141,
+        "sha256": "8d85c1057d742e597985c7d4e6320b015a9139385cff4cbae06ffc0ebe89afee",
+        "url": "https://raw.githubusercontent.com/ROCm/llvm-project/d6f6cb691863e9258034ab48c1dfce21689d5606/llvm/LICENSE.TXT"
+      },
+      "rocrand": {
+        "bytes": 1080,
+        "sha256": "b185aaa652b0bf066c37a0d6314ce4bf4521e4a3c9bf46edd2f6a777ac522223",
+        "url": "https://raw.githubusercontent.com/ROCm/rocm-libraries/39d8d60365d2272a5366f76ccb3bfba24b219eaf/projects/rocrand/LICENSE.md"
+      }
+    },
+    "identities": {
+      "windows": {
+        "theRockCommit": "b324869fb3116353ac7eec5e6926aa3d452ac987",
+        "sourceCommits": {
+          "rocm-systems": "7da43026e4f2ef7600433c38c820732f7a205d22",
+          "rocm-libraries": "39d8d60365d2272a5366f76ccb3bfba24b219eaf",
+          "llvm-project": "d6f6cb691863e9258034ab48c1dfce21689d5606"
+        },
+        "hipVersion": "7.16.26385",
+        "hipGitHash": "7da43026e4"
+      },
+      "linux": {
+        "theRockCommit": "b324869fb3116353ac7eec5e6926aa3d452ac987",
+        "sourceCommits": {
+          "rocm-systems": "7da43026e4f2ef7600433c38c820732f7a205d22",
+          "rocm-libraries": "39d8d60365d2272a5366f76ccb3bfba24b219eaf",
+          "llvm-project": "d6f6cb691863e9258034ab48c1dfce21689d5606"
+        },
+        "hipVersion": "7.16.26385",
+        "hipGitHash": "0000000"
+      }
+    },
+    "sysdeps": {
+      "bzip2": {
+        "bytes": 810029,
+        "licenseFiles": [
+          "bzip2-1.0.8/LICENSE"
+        ],
+        "recipe": "https://github.com/ROCm/TheRock/tree/b324869fb3116353ac7eec5e6926aa3d452ac987/third-party/sysdeps/common/bzip2",
+        "sha256": "ab5a03176ee106d3f0fa90e381da478ddae405918153cca248e682cd0c4a2269",
+        "url": "https://rocm-third-party-deps.s3.us-east-2.amazonaws.com/bzip2-1.0.8.tar.gz"
+      },
+      "elfutils": {
+        "bytes": 12032640,
+        "licenseFiles": [
+          "elfutils-0.195/doc/COPYING-GFDL",
+          "elfutils-0.195/COPYING-LGPLV3",
+          "elfutils-0.195/COPYING-GPLV2",
+          "elfutils-0.195/COPYING"
+        ],
+        "recipe": "https://github.com/ROCm/TheRock/tree/b324869fb3116353ac7eec5e6926aa3d452ac987/third-party/sysdeps/linux/elfutils",
+        "sha256": "37629fdf7f1f3dc2818e138fca2b8094177d6c2d0f701d3bb650a561218dc026",
+        "url": "https://rocm-third-party-deps.s3.us-east-2.amazonaws.com/elfutils-0.195.tar.bz2"
+      },
+      "libdrm": {
+        "bytes": 480043,
+        "licenseFiles": [
+          "libdrm-libdrm-2.4.134/amdgpu/amdgpu.h",
+          "libdrm-libdrm-2.4.134/amdgpu/amdgpu_asic_id.c",
+          "libdrm-libdrm-2.4.134/amdgpu/amdgpu_bo.c",
+          "libdrm-libdrm-2.4.134/amdgpu/amdgpu_cs.c",
+          "libdrm-libdrm-2.4.134/amdgpu/amdgpu_device.c",
+          "libdrm-libdrm-2.4.134/amdgpu/amdgpu_gpu_info.c",
+          "libdrm-libdrm-2.4.134/amdgpu/amdgpu_internal.h",
+          "libdrm-libdrm-2.4.134/amdgpu/amdgpu_userq.c",
+          "libdrm-libdrm-2.4.134/amdgpu/amdgpu_vamgr.c",
+          "libdrm-libdrm-2.4.134/amdgpu/amdgpu_vm.c",
+          "libdrm-libdrm-2.4.134/amdgpu/handle_table.c",
+          "libdrm-libdrm-2.4.134/amdgpu/handle_table.h",
+          "libdrm-libdrm-2.4.134/libdrm_lists.h",
+          "libdrm-libdrm-2.4.134/libdrm_macros.h",
+          "libdrm-libdrm-2.4.134/libsync.h",
+          "libdrm-libdrm-2.4.134/util_double_list.h",
+          "libdrm-libdrm-2.4.134/util_math.h",
+          "libdrm-libdrm-2.4.134/xf86atomic.h",
+          "libdrm-libdrm-2.4.134/xf86drm.c",
+          "libdrm-libdrm-2.4.134/xf86drm.h",
+          "libdrm-libdrm-2.4.134/xf86drmHash.c",
+          "libdrm-libdrm-2.4.134/xf86drmHash.h",
+          "libdrm-libdrm-2.4.134/xf86drmMode.c",
+          "libdrm-libdrm-2.4.134/xf86drmMode.h",
+          "libdrm-libdrm-2.4.134/xf86drmRandom.c",
+          "libdrm-libdrm-2.4.134/xf86drmRandom.h",
+          "libdrm-libdrm-2.4.134/xf86drmSL.c"
+        ],
+        "recipe": "https://github.com/ROCm/TheRock/tree/b324869fb3116353ac7eec5e6926aa3d452ac987/third-party/sysdeps/linux/libdrm",
+        "sha256": "d77e5af336b6491f9e2427378244912ef5295c3c034af76846c0fcffe2eb869c",
+        "url": "https://rocm-third-party-deps.s3.us-east-2.amazonaws.com/libdrm-libdrm-2.4.134.tar.bz2"
+      },
+      "liblzma": {
+        "bytes": 1902964,
+        "licenseFiles": [
+          "xz-5.8.1/COPYING",
+          "xz-5.8.1/COPYING.0BSD",
+          "xz-5.8.1/COPYING.GPLv2",
+          "xz-5.8.1/COPYING.GPLv3",
+          "xz-5.8.1/COPYING.LGPLv2.1"
+        ],
+        "recipe": "https://github.com/ROCm/TheRock/tree/b324869fb3116353ac7eec5e6926aa3d452ac987/third-party/sysdeps/common/liblzma",
+        "sha256": "5965c692c4c8800cd4b33ce6d0f6ac9ac9d6ab227b17c512b6561bce4f08d47e",
+        "url": "https://rocm-third-party-deps.s3.us-east-2.amazonaws.com/xz-5.8.1.tar.bz2"
+      },
+      "numactl": {
+        "bytes": 450856,
+        "licenseFiles": [
+          "numactl-2.0.19/LICENSE.LGPL2.1",
+          "numactl-2.0.19/LICENSE.GPL2"
+        ],
+        "recipe": "https://github.com/ROCm/TheRock/tree/b324869fb3116353ac7eec5e6926aa3d452ac987/third-party/sysdeps/linux/numactl",
+        "sha256": "f2672a0381cb59196e9c246bf8bcc43d5568bc457700a697f1a1df762b9af884",
+        "url": "https://rocm-third-party-deps.s3.us-east-2.amazonaws.com/numactl-2.0.19.tar.gz"
+      },
+      "zlib": {
+        "bytes": 1502830,
+        "licenseFiles": [
+          "zlib-1.3.2/LICENSE"
+        ],
+        "recipe": "https://github.com/ROCm/TheRock/tree/b324869fb3116353ac7eec5e6926aa3d452ac987/third-party/sysdeps/common/zlib",
+        "sha256": "bb329a0a2cd0274d05519d61c667c062e06990d72e125ee2dfa8de64f0119d16",
+        "url": "https://rocm-third-party-deps.s3.us-east-2.amazonaws.com/zlib-1.3.2.tar.gz"
+      },
+      "zstd": {
+        "bytes": 2434947,
+        "licenseFiles": [
+          "zstd-1.5.7/COPYING",
+          "zstd-1.5.7/LICENSE",
+          "zstd-1.5.7/build/LICENSE"
+        ],
+        "recipe": "https://github.com/ROCm/TheRock/tree/b324869fb3116353ac7eec5e6926aa3d452ac987/third-party/sysdeps/common/zstd",
+        "sha256": "eb33e51f49a15e023950cd7825ca74a4a2b43db8354825ac24fc1b7ee09e6fa3",
+        "url": "https://rocm-third-party-deps.s3.us-east-2.amazonaws.com/zstd-1.5.7.tar.gz"
+      }
+    },
+    "windowsOpenMP": {
+      "version": "20.1.8",
+      "openmp": {
+        "url": "https://github.com/llvm/llvm-project/releases/download/llvmorg-20.1.8/openmp-20.1.8.src.tar.xz",
+        "sha256": "b21c04ee9cbe56e200c5d83823765a443ee6389bbc3f64154c96e94016e6cee9"
+      },
+      "cmake": {
+        "url": "https://github.com/llvm/llvm-project/releases/download/llvmorg-20.1.8/cmake-20.1.8.src.tar.xz",
+        "sha256": "3319203cfd1172bbac50f06fa68e318af84dcb5d65353310c0586354069d6634"
+      }
+    }
+  }
+}

@@ -3,8 +3,13 @@ name: COLMAP runtime release
 on:
   workflow_dispatch:
     inputs:
+      profile:
+        description: Locked source and GPU backend profile
+        type: choice
+        options: [4.2.1-runtime.2, 4.3.0.dev0-66c958b2-hip-experimental.1]
+        default: 4.2.1-runtime.2
       run_id:
-        description: Successful runtime-build run ID (all three platforms)
+        description: Successful runtime-build run ID (all platforms of the selected profile)
         type: string
         required: true
       attempt:
@@ -13,10 +18,10 @@ on:
         default: '1'
         required: true
       runtime_revision:
-        description: Revision already built; must match the lock
+        description: Revision already built (blank selects the profile revision)
         type: string
-        default: '2'
-        required: true
+        default: ''
+        required: false
       publish:
         description: Explicitly publish the validated original archives
         type: boolean
@@ -44,6 +49,7 @@ jobs:
           SOURCE_RUN: ${{ inputs.run_id }}
           SOURCE_ATTEMPT: ${{ inputs.attempt }}
           REVISION: ${{ inputs.runtime_revision }}
+          COLMAP_RUNTIME_PROFILE: ${{ inputs.profile }}
         run: python scripts/runtime/release.py --run-id "$SOURCE_RUN" --attempt "$SOURCE_ATTEMPT" --revision "$REVISION"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -72,4 +78,5 @@ jobs:
           SOURCE_RUN: ${{ inputs.run_id }}
           SOURCE_ATTEMPT: ${{ inputs.attempt }}
           REVISION: ${{ inputs.runtime_revision }}
+          COLMAP_RUNTIME_PROFILE: ${{ inputs.profile }}
         run: python scripts/runtime/release.py --run-id "$SOURCE_RUN" --attempt "$SOURCE_ATTEMPT" --revision "$REVISION" --publish

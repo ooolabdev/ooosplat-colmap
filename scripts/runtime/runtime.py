@@ -13,6 +13,7 @@ import sys
 import time
 from pathlib import Path
 
+import hip
 from common import (
     ADAPTER,
     HERE,
@@ -39,6 +40,7 @@ from macos_dependencies import (
     check_macos_link_commands,
     macos_triplet,
     manifest_for_macos,
+    manifest_with_dependencies,
 )
 from oiio_patch import (
     check_configuration as check_oiio_configuration,
@@ -157,6 +159,7 @@ def linux_chainload_toolchain(vcpkg):
 class Build:
     def __init__(self, platform, root):
         self.platform = platform
+        self.backend = PROFILE.backend(platform)
         self.root = Path(root).resolve()
         self.source = self.root / "s"
         self.build = self.root / "b"
@@ -193,7 +196,7 @@ class Build:
             toolpaths = [
                 str(Path(p).parent) for p in self.state["tools"].values()
             ]
-            if self.platform != "macos":
+            if self.backend == "cuda":
                 cuda = self.root / "cuda"
                 toolpaths.insert(0, str(cuda / "bin"))
                 self.env.update(
@@ -214,6 +217,14 @@ class Build:
             self.env["CCACHE_EXTRAFILES"] = str(
                 self.root / "compiler-identity.json"
             )
+            if self.backend == "hip":
+                hip.apply_environment(self)
+                if self.platform == "linux":
+                    self.env.update(
+                        CC="/usr/bin/gcc-12",
+                        CXX="/usr/bin/g++-12",
+                        FC="/usr/bin/gfortran-12",
+                    )
         if self.platform == "macos":
             self.env["MACOSX_DEPLOYMENT_TARGET"] = LOCK["macosDependencies"][
                 "deploymentTarget"
@@ -338,7 +349,7 @@ class Build:
             launcher = self.root / "tools/compiler-launcher.py"
             shutil.copy2(HERE / "compiler_launcher.py", launcher)
             self.state["tools"]["compilerLauncher"] = str(launcher)
-        if self.platform != "macos":
+        if self.backend == "cuda":
             cuda = self.root / "cuda"
             cuda.mkdir()
             manifest = read_json(
@@ -437,6 +448,9 @@ class Build:
         )
         ADAPTER.verify_source_version(self.source, LOCK)
         PROFILE.verify_source_registry(self.source)
+        if self.backend == "hip":
+            self.state["gpuBackend"] = self.backend
+            hip.prepare_sdk(self)
         self.save()
         for key, value in {
             "runtime_root": self.root,
@@ -467,6 +481,23 @@ class Build:
             else result.returncode == 0,
             "Unable to identify host compiler",
         )
+        dependency_identity = None
+        if self.backend == "hip" and self.platform == "windows":
+            # Native Windows HIP CMake requires a single Clang frontend for
+            # C, C++ and HIP. Record the separate MSVC dependency ABI too.
+            dependency_identity = {
+                "compiler": str(Path(compiler).absolute()),
+                "sha256": sha256(compiler),
+                "version": version,
+            }
+            compiler = hip.compiler(self.root, self.platform)
+            version = self.execute([compiler, "--version"], "compiler-identity")
+            require(
+                "x86_64-pc-windows-msvc" in version
+                and "clang version " + LOCK["hip"]["components"]["llvm"]
+                in version,
+                "Wrong Windows HIP host compiler/ABI",
+            )
         windows_sdk = {
             key: self.env.get(key)
             for key in ("VCToolsVersion", "WindowsSDKVersion", "VSINSTALLDIR")
@@ -484,6 +515,16 @@ class Build:
             "version": version,
             "sdk": windows_sdk,
         }
+        if dependency_identity is not None:
+            identity["dependencyCompiler"] = dependency_identity
+            clang_c = hip.c_compiler(self.root, self.platform)
+            identity["cCompiler"] = {
+                "path": str(clang_c),
+                "sha256": sha256(clang_c),
+                "version": self.execute(
+                    [clang_c, "--version"], "compiler-identity"
+                ),
+            }
         # Fortran selection affects LAPACK ABI even when COLMAP itself uses C++.
         # vcpkg-provided compilers are locked by the registry recipe; external
         # compiler candidates must also participate in the compatibility key.
@@ -532,25 +573,41 @@ class Build:
         ADAPTER.verify_source_version(self.source, LOCK)
         PROFILE.verify_source_registry(self.source)
         identity = self.compiler_identity()
-        cuda_sources = list(
-            (self.source / "src/thirdparty/Symforce-Caspar/generated/f32").glob(
-                "*.cu"
-            )
-        )
-        require(cuda_sources, "Missing generated Caspar sources")
-        longest = max(cuda_sources, key=lambda p: len(str(p)))
         suffix = ".obj" if self.platform == "windows" else ".o"
-        output = (
-            self.build
-            / "_deps/caspar-build/CMakeFiles/caspar_lib_core.dir"
-            / (longest.name + suffix)
-        )
-        predicted = list(self.source.rglob("*")) + [
-            output,
-            Path(str(output) + ".d"),
-            self.temp / (longest.stem + ".cpp1.ii"),
-            self.temp / (longest.stem + ".cudafe1.cpp"),
-        ]
+        predicted = list(self.source.rglob("*"))
+        if self.backend == "hip":
+            kernels = list(self.source.rglob("ProgramCU.cu"))
+            require(len(kernels) == 1, "Missing locked HIP SIFT kernel")
+            longest = kernels[0]
+            output = (
+                self.build
+                / "src/thirdparty/SiftGPU/CMakeFiles/colmap_sift_gpu.dir"
+                / (longest.name + suffix)
+            )
+            predicted += [
+                output,
+                Path(str(output) + ".d"),
+                self.temp / (longest.stem + "-gfx1201" + suffix),
+            ]
+        else:
+            cuda_sources = list(
+                (
+                    self.source / "src/thirdparty/Symforce-Caspar/generated/f32"
+                ).glob("*.cu")
+            )
+            require(cuda_sources, "Missing generated Caspar sources")
+            longest = max(cuda_sources, key=lambda p: len(str(p)))
+            output = (
+                self.build
+                / "_deps/caspar-build/CMakeFiles/caspar_lib_core.dir"
+                / (longest.name + suffix)
+            )
+            predicted += [
+                output,
+                Path(str(output) + ".d"),
+                self.temp / (longest.stem + ".cpp1.ii"),
+                self.temp / (longest.stem + ".cudafe1.cpp"),
+            ]
         self.state["pathPreflight"] = check_paths(
             predicted, self.temp, self.platform
         )
@@ -562,7 +619,7 @@ class Build:
         cpp.write_text("int cache_probe() { return 42; }\n", encoding="utf-8")
         time.sleep(1.1)  # Respect ccache's file timestamp safety checks.
         cxx = identity["compiler"]
-        if self.platform == "windows":
+        if self.platform == "windows" and self.backend != "hip":
             command = [
                 cc,
                 cxx,
@@ -572,10 +629,10 @@ class Build:
                 "/Fo" + str(probe / "cache.obj"),
             ]
         else:
-            command = [cc, cxx, "-c", cpp, "-o", probe / "cache.o"]
+            command = [cc, cxx, "-c", cpp, "-o", probe / ("cache" + suffix)]
         self.execute(command, "cache-probe")
         self.execute(command, "cache-probe")
-        if self.platform != "macos":
+        if self.backend == "cuda":
             cuda = self.root / "cuda"
             assembly = read_json(cuda / "assembly.json")
             for name, expected in assembly["files"].items():
@@ -650,6 +707,8 @@ class Build:
                 ],
                 "cccl-probe",
             )
+        elif self.backend == "hip":
+            hip.preflight(self)
         stats = self.execute([cc, "--print-stats"], "cache-probe")
         hits = sum(
             int(n)
@@ -663,7 +722,7 @@ class Build:
             )
         )
         require(
-            hits >= (2 if self.platform != "macos" else 1),
+            hits >= (2 if self.backend == "cuda" else 1),
             "Compiler cache probe did not hit",
         )
         require(
@@ -683,7 +742,7 @@ class Build:
         }
         dependency_recipe = {
             "defaultFeatures": False,
-            "features": ["cuda"] if self.platform != "macos" else [],
+            "features": ["cuda"] if self.backend == "cuda" else [],
             "forceLockedCMakeAndNinja": True,
             **PROFILE.dependency_identity(),
             "macosDependencies": LOCK["macosDependencies"]
@@ -708,6 +767,19 @@ class Build:
             files[patch.relative_to(HERE).as_posix()] = sha256(patch)
         files["scripts/runtime/oiio_patch.py"] = sha256(HERE / "oiio_patch.py")
         if self.platform == "macos":
+            files["scripts/runtime/macos_dependencies.py"] = sha256(
+                HERE / "macos_dependencies.py"
+            )
+        elif self.backend == "hip":
+            dependency_recipe.update(
+                hipIdentity=self.state["hipIdentity"],
+                extraDependencies=["glew"],
+                gpuBackend="hip",
+                hipConfigureFlags=hip.flags(self, ""),
+                windowsOpenMP=LOCK["hip"]["windowsOpenMP"]
+                if self.platform == "windows"
+                else None,
+            )
             files["scripts/runtime/macos_dependencies.py"] = sha256(
                 HERE / "macos_dependencies.py"
             )
@@ -792,6 +864,14 @@ class Build:
                 self.source, self.root / "manifest"
             )
             build_libomp(self, jobs)
+        elif self.backend == "hip":
+            manifest_root = manifest_with_dependencies(
+                self.source,
+                self.root / "manifest",
+                self.state["dependencyRecipe"]["extraDependencies"],
+            )
+            if self.platform == "windows":
+                hip.build_openmp(self, jobs)
         vcpkg = self.root / "v"
         self.env["VCPKG_FORCE_SYSTEM_BINARIES"] = "1"
         checkout(
@@ -821,7 +901,7 @@ class Build:
             )
         else:
             content = macos_triplet(content)
-        if self.platform != "macos":
+        if self.backend == "cuda":
             content += (
                 "\nset(VCPKG_ENV_PASSTHROUGH CUDA_PATH CUDACXX CUDAHOSTCXX)\n"
             )
@@ -842,7 +922,15 @@ class Build:
                 "--overlay-triplets=" + str(triplets),
                 "--overlay-ports=" + str(overlays),
                 "--x-no-default-features",
-                *(["--x-feature=cuda"] if self.platform != "macos" else []),
+                *(["--x-feature=cuda"] if self.backend == "cuda" else []),
+                *(
+                    [
+                        "--clean-buildtrees-after-build",
+                        "--clean-packages-after-build",
+                    ]
+                    if self.backend == "hip"
+                    else []
+                ),
             ],
             "dependencies",
         )
@@ -924,11 +1012,15 @@ class Build:
             shutil.copy2(HERE / "windows-utf8.manifest", manifest)
             flags += [
                 "-DCCACHE:STRING="
-                + ";".join(
-                    (
-                        sys.executable,
-                        self.tool("compilerLauncher"),
-                        self.tool("ccache"),
+                + (
+                    self.tool("ccache")
+                    if self.backend == "hip"
+                    else ";".join(
+                        (
+                            sys.executable,
+                            self.tool("compilerLauncher"),
+                            self.tool("ccache"),
+                        )
                     )
                 ),
             ]
@@ -953,7 +1045,7 @@ class Build:
                 "-DOpenMP_C_INCLUDE_DIR=" + omp + "/include",
                 "-DOpenMP_CXX_INCLUDE_DIR=" + omp + "/include",
             ]
-        else:
+        elif self.backend == "cuda":
             flags += [
                 "-DCMAKE_CUDA_COMPILER:FILEPATH=" + str(self.nvcc),
                 "-DCUDAToolkit_ROOT:PATH=" + str(self.root / "cuda"),
@@ -969,6 +1061,18 @@ class Build:
                     "-DCMAKE_CUDA_HOST_COMPILER:FILEPATH=/usr/bin/g++-12",
                 ]
             )
+        elif self.backend == "hip":
+            flags += [
+                "-DVCPKG_MANIFEST_DIR=" + str(self.root / "manifest"),
+                *hip.flags(self, self.state["hipCacheLauncher"]),
+            ]
+            if self.platform == "linux":
+                flags += [
+                    "-DCMAKE_C_COMPILER=/usr/bin/gcc-12",
+                    "-DCMAKE_CXX_COMPILER=/usr/bin/g++-12",
+                ]
+            else:
+                flags += hip.windows_openmp_flags(self)
         self.execute(
             [cmake, "-S", self.source, "-B", self.build, *flags], "configure"
         )
@@ -989,6 +1093,8 @@ class Build:
         )
         compiler = files[0].read_text() if files else ""
         parsed = check_cmake(cache, compiler, self.platform, self.nvcc)
+        if self.backend == "hip":
+            hip.check_configuration(self)
         check_oiio_provenance(self.state, self.platform)
         oiio_prefix = self.root / "i" / self.triplet
         check_oiio_configuration(
@@ -1027,16 +1133,23 @@ class Build:
         compilations = [
             c
             for c in actual
-            if Path(c["file"]).suffix in (".c", ".cc", ".cpp", ".cxx", ".cu")
+            if Path(c["file"]).suffix
+            in (".c", ".cc", ".cpp", ".cxx", ".cu", ".hip")
         ]
         require(compilations, "Missing actual Ninja compilation rules")
         for command in compilations:
+            if (
+                self.backend == "hip"
+                and Path(command["file"]).suffix in (".hip", ".cu")
+                and not self.state["hipCacheLauncher"]
+            ):
+                continue
             require(
                 self.tool("ccache").replace("\\", "/").casefold()
                 in command["command"].replace("\\", "/").casefold(),
                 "Actual compiler command lacks cache launcher",
             )
-        if self.platform != "macos":
+        if self.backend == "cuda":
             cuda = [c for c in commands if c["file"].endswith(".cu")]
             check_cuda_commands(cuda, self.platform, self.nvcc)
             check_cuda_commands(
@@ -1059,8 +1172,22 @@ class Build:
                 ),
                 "f64 Caspar built",
             )
+        elif self.backend == "hip":
+            for collection in (commands, compilations):
+                kernels = [
+                    c
+                    for c in collection
+                    if Path(c["file"]).suffix in (".cu", ".hip")
+                ]
+                hip.check_commands(
+                    kernels,
+                    self.platform,
+                    hip.compiler(self.root, self.platform),
+                    LOCK["architectures"],
+                    sift=True,
+                )
         for language in ("C", "CXX") + (
-            ("CUDA",) if self.platform != "macos" else ()
+            ("CUDA",) if self.backend == "cuda" else ()
         ):
             require(
                 parsed.get(
@@ -1094,7 +1221,15 @@ class Build:
             for k in parsed
             if k in LOCK["disabledFeatures"]
             or k.startswith(
-                ("CMAKE_CUDA", "CASPAR_", "CUDA_ENABLED", "CMAKE_OSX_")
+                (
+                    "CMAKE_CUDA",
+                    "CASPAR_",
+                    "CUDA_ENABLED",
+                    "CMAKE_OSX_",
+                    "CMAKE_HIP",
+                    "HIP_ENABLED",
+                    "ROCM_PATH",
+                )
             )
             or k == "OpenImageIO_DIR"
         }
@@ -1107,6 +1242,19 @@ class Build:
         )
         if self.platform == "macos":
             check_macos_link_commands(link_commands, self.state["brewPrefix"])
+        elif self.backend == "hip" and self.platform == "windows":
+            normalized = link_commands.replace("\\", "/").casefold()
+            omp = (
+                (self.root / "omp" / self.state["libomp"]["importLibrary"])
+                .as_posix()
+                .casefold()
+            )
+            require(
+                omp in normalized
+                and "debug_nonredist" not in normalized
+                and "libomp140." not in normalized,
+                "Actual Windows link did not use the source-built redistributable OpenMP runtime",
+            )
 
     def compile(self):
         require(
@@ -1118,6 +1266,11 @@ class Build:
             self.compiler_identity() == original,
             "Host toolchain changed after dependency installation",
         )
+        if self.backend == "hip":
+            require(
+                hip.check_sdk(self) == self.state["hipIdentity"],
+                "ROCm compiler changed after dependency installation",
+            )
         self.check_configuration()
         self.execute([self.tool("ccache"), "--zero-stats"], "compile")
         memory = available_memory()
@@ -1239,7 +1392,11 @@ def main():
     args = parser.parse_args()
     build = Build(
         args.platform,
-        args.root or ("D:/c" if args.platform == "windows" else "/tmp/c"),
+        args.root
+        or (
+            ("D:/" if args.platform == "windows" else "/tmp/")
+            + ("h" if PROFILE.experimental else "c")
+        ),
     )
     if args.stage == "collect":
         from bundle import collect

@@ -4,6 +4,7 @@
 import hashlib
 import json
 import ntpath
+import os
 import re
 import shutil
 import struct
@@ -18,7 +19,7 @@ from compat import get_adapter
 from config import load_profile
 
 HERE = Path(__file__).resolve().parent
-PROFILE = load_profile(HERE)
+PROFILE = load_profile(HERE, os.environ.get("COLMAP_RUNTIME_PROFILE") or None)
 # Stable compatibility interface for the existing build and validation code.
 LOCK = PROFILE.lock
 ADAPTER = get_adapter(PROFILE.compatibility_adapter, LOCK["colmapVersion"])
@@ -201,7 +202,7 @@ def parse_cache(text):
 def check_cmake(cache_text, compiler_text, platform, nvcc=None):
     cache = parse_cache(cache_text)
     ADAPTER.check_cmake_features(cache, LOCK, platform)
-    enabled = platform != "macos"
+    enabled = PROFILE.backend(platform) == "cuda"
     if enabled:
         selected = re.search(
             r'set\(CMAKE_CUDA_COMPILER "([^"]+)"\)', compiler_text
@@ -310,14 +311,24 @@ def compatible_key(
             {
                 "architecture": PLATFORMS[platform],
                 "toolchain": toolchain,
-                "cuda": lock["cuda"] if platform != "macos" else None,
+                "cuda": lock.get("cuda") if platform != "macos" else None,
+                **(
+                    {
+                        "hip": lock["hip"],
+                        "hipArchitectures": lock["architectures"],
+                    }
+                    if lock.get("gpuBackend") == "hip"
+                    else {}
+                ),
                 "vcpkg": lock["vcpkgCommit"],
                 "triplet": triplet,
                 "dependencies": dependency_files,
                 "features": lock["disabledFeatures"],
                 "casparDouble": False,
                 "buildType": "Release",
-                "hashBackend": "STD",
+                "hashBackend": "BOOST"
+                if lock.get("gpuBackend") == "hip"
+                else "STD",
                 "cmake": lock["cmakeVersion"],
                 "ninja": lock["ninjaVersion"],
                 "ccache": lock["ccacheVersion"],

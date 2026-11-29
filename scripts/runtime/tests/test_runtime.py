@@ -1113,14 +1113,26 @@ class WorkflowAndFixtureTests(unittest.TestCase):
             release["on"]["workflow_dispatch"]["inputs"]["runtime_revision"][
                 "default"
             ],
-            str(LOCK["runtimeRevision"]),
+            "",
         )
         build = yaml.load(
             (workflows / "runtime-build.yml").read_text(),
             Loader=yaml.BaseLoader,
         )
         workflow_text = (workflows / "runtime-build.yml").read_text()
-        self.assertIn("'macos': 'macos-15'", workflow_text)
+        from config import build_matrix
+
+        self.assertEqual(
+            build_matrix(PROFILE, "macos"),
+            {"include": [{"platform": "macos", "runner": "macos-15"}]},
+        )
+        for workflow in (build, release):
+            self.assertEqual(
+                workflow["on"]["workflow_dispatch"]["inputs"]["profile"][
+                    "default"
+                ],
+                PROFILE.id,
+            )
         self.assertIn("gfortran-12", workflow_text)
         self.assertNotIn("g++-12 gfortran pkg-config", workflow_text)
         self.assertEqual(

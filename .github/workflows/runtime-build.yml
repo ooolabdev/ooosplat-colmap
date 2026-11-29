@@ -3,6 +3,11 @@ name: COLMAP runtime build
 on:
   workflow_dispatch:
     inputs:
+      profile:
+        description: Locked source and GPU backend profile
+        type: choice
+        options: [4.2.1-runtime.2, 4.3.0.dev0-66c958b2-hip-experimental.1]
+        default: 4.2.1-runtime.2
       platform:
         description: Platform to build (all is required for a Release)
         type: choice
@@ -11,7 +16,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: runtime-build-${{ github.ref }}-${{ inputs.platform }}
+  group: runtime-build-${{ github.ref }}-${{ inputs.profile }}-${{ inputs.platform }}
   cancel-in-progress: false
 jobs:
   select:
@@ -19,21 +24,27 @@ jobs:
     outputs:
       matrix: ${{ steps.select.outputs.matrix }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
       - id: select
         env:
           PLATFORM: ${{ inputs.platform }}
+          COLMAP_RUNTIME_PROFILE: ${{ inputs.profile }}
         run: |
           python3 - <<'PY'
-          import json, os
-          platforms = {'windows': 'windows-2022', 'linux': 'ubuntu-22.04', 'macos': 'macos-15'}
-          selection = os.environ['PLATFORM']
-          assert selection == 'all' or selection in platforms
-          rows = [{'platform': p, 'runner': r} for p,r in platforms.items() if selection in ('all',p)]
+          import json, os, sys
+          sys.path.insert(0, 'scripts/runtime')
+          from config import load_profile, build_matrix
+          profile = load_profile(profile_id=os.environ['COLMAP_RUNTIME_PROFILE'])
           with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
-              f.write('matrix='+json.dumps({'include':rows})+'\n')
+              f.write('matrix='+json.dumps(build_matrix(profile, os.environ['PLATFORM']))+'\n')
           PY
   build:
-    name: Runtime (${{ matrix.platform }})
+    name: Runtime (${{ matrix.platform }}, ${{ inputs.profile }})
     needs: select
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 360
@@ -46,6 +57,7 @@ jobs:
     env:
       PYTHONUTF8: '1'
       PLATFORM: ${{ matrix.platform }}
+      COLMAP_RUNTIME_PROFILE: ${{ inputs.profile }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -69,7 +81,7 @@ jobs:
       - name: Prepare locked tools and upstream source
         id: prepare
         run: python scripts/runtime/runtime.py prepare --platform "$PLATFORM"
-      - name: Verify source and run path / CUDA / compiler-cache preflight
+      - name: Verify source and run path / GPU compiler / compiler-cache preflight
         id: preflight
         run: python scripts/runtime/runtime.py preflight --platform "$PLATFORM"
       - name: Restore compatible vcpkg binaries
@@ -127,7 +139,7 @@ jobs:
         if: always() && steps.prepare.outputs.root != ''
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: diagnostics-${{ matrix.platform }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: diagnostics-${{ inputs.profile }}-${{ matrix.platform }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             ${{ steps.prepare.outputs.root }}/logs
             ${{ steps.prepare.outputs.root }}/state.json

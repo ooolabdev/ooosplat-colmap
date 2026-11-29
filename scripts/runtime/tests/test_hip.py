@@ -1,0 +1,362 @@
+# SPDX-License-Identifier: BSD-3-Clause
+"""Experimental HIP profiles must not weaken stable release/identity gates."""
+
+import copy
+import hashlib
+import io
+import json
+import sys
+import tarfile
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import hip
+import release
+from common import PROFILE, compatible_key, sha256, write_json
+from compat import get_adapter
+from config import build_matrix, load_profile, validate_hip_lock
+from focal_smoke import expected_cases
+from oiio_patch import patch_identity
+
+PROFILE_ID = "4.3.0.dev0-66c958b2-hip-experimental.1"
+
+
+class HipProfileTests(unittest.TestCase):
+    def setUp(self):
+        self.profile = load_profile(profile_id=PROFILE_ID)
+        self.lock = self.profile.lock
+
+    def test_stable_is_default_and_hip_is_opt_in(self):
+        self.assertEqual(PROFILE.id, "4.2.1-runtime.2")
+        self.assertEqual(len(build_matrix(PROFILE, "all")["include"]), 3)
+        self.assertEqual(self.profile.platforms, ("windows", "linux"))
+        self.assertEqual(self.profile.artifact_prefix, "colmap-" + PROFILE_ID)
+        self.assertEqual(len(build_matrix(self.profile, "all")["include"]), 2)
+        self.assertEqual(
+            build_matrix(self.profile, "windows")["include"][0]["runner"],
+            "windows-2022",
+        )
+        with self.assertRaisesRegex(RuntimeError, "unavailable"):
+            build_matrix(self.profile, "macos")
+        self.assertEqual(self.profile.backend("linux"), "hip")
+        adapter = get_adapter(
+            self.profile.compatibility_adapter, self.lock["colmapVersion"]
+        )
+        for platform in self.profile.platforms:
+            features = adapter.required_cmake_features(self.lock, platform)
+            self.assertEqual(features["HIP_ENABLED"], "ON")
+            self.assertEqual(features["CUDA_ENABLED"], "OFF")
+            self.assertEqual(features["CASPAR_ENABLED"], "OFF")
+            adapter.check_executable_help(
+                "COLMAP 4.3.0.dev0 (Commit 66c958b on 2026-11-29 with HIP)",
+                self.lock,
+                platform,
+            )
+            with self.assertRaises(RuntimeError):
+                adapter.check_executable_help(
+                    "COLMAP 4.3.0.dev0 (Commit 66c958b with CUDA)",
+                    self.lock,
+                    platform,
+                )
+        self.assertEqual(
+            patch_identity("linux", self.profile),
+            patch_identity("linux", PROFILE),
+        )
+        self.assertNotEqual(
+            compatible_key("linux", {}, {}, "x64-linux", lock=self.lock),
+            compatible_key("linux", {}, {}, "x64-linux", lock=PROFILE.lock),
+        )
+
+    def test_sdk_lock_rejects_mixed_missing_or_unsafe_data(self):
+        for change in (
+            "wrong-url",
+            "missing-device",
+            "bad-device-path",
+            "wrong-hash",
+            "missing-source",
+        ):
+            with self.subTest(change=change):
+                lock = copy.deepcopy(self.lock)
+                data = lock["hip"]["wheels"]["windows"]
+                if change == "wrong-url":
+                    data["core"]["url"] = lock["hip"]["wheels"]["linux"][
+                        "core"
+                    ]["url"]
+                elif change == "missing-device":
+                    data.pop("device-gfx1200")
+                elif change == "bad-device-path":
+                    data["device-gfx1200"]["deviceFiles"][0]["path"] = (
+                        "../rand_lib_gfx1200.kpack"
+                    )
+                elif change == "wrong-hash":
+                    data["libraries"]["sha256"] = "bad"
+                else:
+                    lock["hip"]["identities"]["linux"]["sourceCommits"].pop(
+                        "rocm-systems"
+                    )
+                with self.assertRaises(RuntimeError):
+                    validate_hip_lock(lock)
+
+    def test_actual_compile_commands_not_only_config_arguments(self):
+        clang = "D:/h/hip/_rocm_sdk_devel/lib/llvm/bin/clang++.exe"
+        command = (
+            clang
+            + " -DCOLMAP_HIP_ENABLED "
+            + " ".join(
+                "--offload-arch=" + arch for arch in self.lock["architectures"]
+            )
+            + " -c ProgramCU.cu"
+        )
+        item = {
+            "file": "D:/h/s/src/thirdparty/SiftGPU/ProgramCU.cu",
+            "command": command,
+        }
+        hip.check_commands(
+            [item], "windows", clang, self.lock["architectures"], sift=True
+        )
+        for changed in (
+            command.replace(clang, "clang++"),
+            command.replace("--offload-arch=gfx1201", ""),
+            command + " @unexpanded.rsp",
+            command.replace("-DCOLMAP_HIP_ENABLED", ""),
+        ):
+            with self.assertRaises(RuntimeError):
+                hip.check_commands(
+                    [{**item, "command": changed}],
+                    "windows",
+                    clang,
+                    self.lock["architectures"],
+                    sift=True,
+                )
+
+    def test_device_file_and_wheel_identity(self):
+        payload = b"KPAK" + b"fixture"
+        path = "_rocm_sdk_libraries/.kpack/rand_lib_gfx1030.kpack"
+        entry = {
+            "path": path,
+            "sha256": hashlib.sha256(payload).hexdigest(),
+            "bytes": len(payload),
+        }
+        lock = {
+            "hip": {
+                "wheels": {
+                    "windows": {"device-gfx1030": {"deviceFiles": [entry]}}
+                }
+            }
+        }
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            archive = root / "sdk.whl"
+            with zipfile.ZipFile(archive, "w") as z:
+                z.writestr(
+                    "sdk.dist-info/METADATA",
+                    "Name: rocm-sdk-device-gfx1030\nVersion: 10.1.0\n",
+                )
+                z.writestr(path, payload)
+                z.writestr("unrelated.dll", b"fixture")
+            extracted = root / "extracted"
+            hip.unpack_wheel(
+                archive, extracted, "device-gfx1030", "10.1.0", [entry]
+            )
+            hip.check_device_data(extracted, lock, "windows", packaged=False)
+            self.assertFalse((extracted / "unrelated.dll").exists())
+            with self.assertRaisesRegex(RuntimeError, "component/version"):
+                hip.unpack_wheel(
+                    archive, root / "mixed", "device-gfx1030", "10.0.0", [entry]
+                )
+            (extracted / path).write_bytes(payload[:-1] + b"!")
+            with self.assertRaisesRegex(RuntimeError, "Missing or changed"):
+                hip.check_device_data(
+                    extracted, lock, "windows", packaged=False
+                )
+            self.assertTrue(hip.external_driver("AMDhip64_7.DLL", "windows"))
+            self.assertFalse(hip.external_driver("libamdhip64.so.7", "linux"))
+
+
+class HipReleaseTests(unittest.TestCase):
+    def setUp(self):
+        self.profile = load_profile(profile_id=PROFILE_ID)
+        self.lock = copy.deepcopy(self.profile.lock)
+        # These are archive/identity gate fixtures, not hardware validation.
+        self.vocabulary = b"synthetic-vocabulary"
+        self.device = b"KPAK" + b"synthetic-device"
+        self.lock["offlineVocabulary"].update(
+            sha256=hashlib.sha256(self.vocabulary).hexdigest(),
+            bytes=len(self.vocabulary),
+        )
+        for platform in self.profile.platforms:
+            for entry in hip.device_entries(self.lock, platform):
+                entry.update(
+                    sha256=hashlib.sha256(self.device).hexdigest(),
+                    bytes=len(self.device),
+                )
+        for target, value in (
+            ("release.PROFILE", self.profile),
+            ("release.LOCK", self.lock),
+            ("hip.LOCK", self.lock),
+        ):
+            mock = patch(target, value)
+            mock.start()
+            self.addCleanup(mock.stop)
+
+    def make(self, root, missing_device=False):
+        for platform in self.profile.platforms:
+            acceptance = {
+                "passed": True,
+                "checks": sorted(release.CHECKS),
+                "xmpFocalLength": {
+                    "passed": True,
+                    "cases": [
+                        {
+                            "name": name,
+                            "focalLengthPixels": focal,
+                            "priorFocalLength": prior,
+                            "keypoints": 1,
+                            "passed": True,
+                        }
+                        for name, (focal, prior) in expected_cases().items()
+                    ],
+                },
+            }
+            sdk = self.lock["hip"]
+            info = {
+                **self.profile.identity(),
+                "schemaVersion": 1,
+                "repository": "ooolabdev/ooosplat-colmap",
+                "platform": platform,
+                "architecture": "x64",
+                "runtimeRevision": 1,
+                "runId": "42",
+                "runAttempt": "1",
+                "scriptCommit": "a" * 40,
+                "sourceCommit": self.lock["upstreamCommit"],
+                "gpuBackend": "hip",
+                "channel": "experimental",
+                "rocmRelease": sdk["release"],
+                "cudaRelease": None,
+                "hipIdentity": {
+                    "release": sdk["release"],
+                    "components": sdk["components"],
+                    **sdk["identities"][platform],
+                    "compilerSha256": "a" * 64,
+                    "compilerVersion": "AMD clang version 24.0.0git",
+                },
+                "hipAssembly": {
+                    k: v["sha256"] for k, v in sdk["wheels"][platform].items()
+                },
+                "features": {
+                    **{k: False for k in self.lock["disabledFeatures"]},
+                    "CUDA_ENABLED": False,
+                    "HIP_ENABLED": True,
+                    "CASPAR_ENABLED": False,
+                    "CASPAR_USE_DOUBLE": False,
+                    "cpuSift": True,
+                    "ceresCpuBA": True,
+                    "offlineLoopDetection": True,
+                    "vocabTreeMatching": True,
+                },
+                "gpuArchitectures": self.lock["architectures"],
+                "cmakeConfiguration": {
+                    "CMAKE_HIP_ARCHITECTURES": ";".join(
+                        self.lock["architectures"]
+                    ),
+                    "HIP_ENABLED": "ON",
+                    "CUDA_ENABLED": "OFF",
+                    "CASPAR_ENABLED": "OFF",
+                },
+                "gpuValidation": {
+                    "hipSift": "未验证",
+                    "cudaSift": "不适用",
+                    "casparBA": "不适用",
+                },
+                "offlineVocabulary": self.lock["offlineVocabulary"],
+                "openImageIOPatch": patch_identity(platform, self.profile),
+                "cpuValidation": acceptance,
+            }
+            metadata = json.dumps(info).encode()
+            files = {
+                "BUILD-INFO.json": metadata,
+                self.lock["offlineVocabulary"]["path"]: self.vocabulary,
+                "bin/colmap.exe"
+                if platform == "windows"
+                else "bin/colmap": b"fixture",
+            }
+            for entry in hip.device_entries(self.lock, platform):
+                files[hip.device_archive_path(entry)] = self.device
+            if missing_device and platform == "windows":
+                files.pop(
+                    hip.device_archive_path(
+                        hip.device_entries(self.lock, platform)[0]
+                    )
+                )
+            files["SHA256SUMS"] = (
+                "\n".join(
+                    f"{hashlib.sha256(content).hexdigest()}  {name}"
+                    for name, content in sorted(files.items())
+                )
+                + "\n"
+            ).encode()
+            folder = root / platform
+            folder.mkdir()
+            archive = folder / (
+                "runtime.zip" if platform == "windows" else "runtime.tar.xz"
+            )
+            if platform == "windows":
+                with zipfile.ZipFile(archive, "w") as container:
+                    for name, content in files.items():
+                        container.writestr(name, content)
+            else:
+                with tarfile.open(archive, "w:xz") as container:
+                    for name, content in files.items():
+                        member = tarfile.TarInfo(name)
+                        member.size = len(content)
+                        container.addfile(member, io.BytesIO(content))
+            digest = sha256(archive)
+            write_json(
+                folder / "runtime.manifest.json",
+                {
+                    **info,
+                    "version": self.lock["colmapVersion"],
+                    "verified": True,
+                    "validation": acceptance,
+                    "archive": archive.name,
+                    "sha256": digest,
+                    "compressedBytes": archive.stat().st_size,
+                    "buildInfoSha256": hashlib.sha256(metadata).hexdigest(),
+                },
+            )
+            (folder / (archive.name + ".sha256")).write_text(
+                f"{digest}  {archive.name}\n"
+            )
+
+    def validate(self, root):
+        return release.validate_manifests(
+            root, "ooolabdev/ooosplat-colmap", 42, 1, "a" * 40, 1
+        )
+
+    def test_two_platforms_and_mixed_identity(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            self.make(root)
+            self.assertEqual(len(self.validate(root)[0]), 6)
+            file = root / "windows/runtime.manifest.json"
+            original = json.loads(file.read_text(encoding="utf8"))
+            write_json(file, {**original, "gpuBackend": "cuda"})
+            with self.assertRaisesRegex(RuntimeError, "Mixed HIP"):
+                self.validate(root)
+            file.unlink()
+            with self.assertRaisesRegex(RuntimeError, "exactly 2"):
+                self.validate(root)
+
+    def test_missing_device_data_even_with_new_checksums(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            self.make(root, missing_device=True)
+            with self.assertRaisesRegex(
+                RuntimeError, "lacks locked HIP device data"
+            ):
+                self.validate(root)

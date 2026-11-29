@@ -12,6 +12,7 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
+import hip
 from common import (
     LOCK,
     PLATFORMS,
@@ -104,6 +105,17 @@ def check_archive_checksums(container, files):
         and lengths.get(vocabulary["path"]) == vocabulary["bytes"],
         "Release archive lacks the locked offline vocabulary tree",
     )
+    if PROFILE.experimental:
+        platform = (
+            "windows" if isinstance(container, zipfile.ZipFile) else "linux"
+        )
+        for entry in hip.device_entries(LOCK, platform):
+            name = hip.device_archive_path(entry)
+            require(
+                hashes.get(name) == entry["sha256"]
+                and lengths.get(name) == entry["bytes"],
+                f"Release archive lacks locked HIP device data: {name}",
+            )
 
 
 def archive_metadata(archive):
@@ -154,8 +166,8 @@ def validate_manifests(
     )
     manifests = list(Path(directory).rglob("*.manifest.json"))
     require(
-        len(manifests) == 3,
-        "Release requires exactly three verified platform manifests",
+        len(manifests) == len(PROFILE.platforms),
+        f"Release requires exactly {len(PROFILE.platforms)} verified platform manifests",
     )
     seen = set()
     profile_modes = set()
@@ -165,7 +177,7 @@ def validate_manifests(
         data = read_json(file)
         platform = data.get("platform")
         require(
-            platform in PLATFORMS and platform not in seen,
+            platform in PROFILE.platforms and platform not in seen,
             "Duplicate/missing platform",
         )
         seen.add(platform)
@@ -220,6 +232,18 @@ def validate_manifests(
         if has_profile:
             PROFILE.check_identity(info)
             PROFILE.check_identity(data)
+        if PROFILE.experimental:
+            require(
+                has_profile,
+                "Experimental release requires explicit profile identity",
+            )
+            hip.check_metadata(info, platform)
+            require(
+                data.get("gpuBackend") == "hip"
+                and data.get("rocmRelease") == LOCK["hip"]["release"]
+                and data.get("gpuValidation") == info["gpuValidation"],
+                "Mixed HIP distribution metadata",
+            )
         for key in (
             "scriptCommit",
             "sourceCommit",
@@ -247,7 +271,8 @@ def validate_manifests(
                 "Archive features differ from the runtime policy",
             )
         require(
-            info["features"]["CASPAR_ENABLED"] is (platform != "macos")
+            info["features"]["CASPAR_ENABLED"]
+            is (PROFILE.backend(platform) == "cuda")
             and info["features"]["CASPAR_USE_DOUBLE"] is False,
             "Wrong Caspar configuration",
         )
@@ -268,7 +293,7 @@ def validate_manifests(
         )
         assets += [archive, file, checksum]
         validated.append(data)
-    require(seen == set(PLATFORMS), "Release requires all platforms")
+    require(seen == set(PROFILE.platforms), "Release requires all platforms")
     require(len(profile_modes) == 1, "Mixed runtime profile metadata")
     return assets, validated
 
@@ -288,7 +313,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run-id", type=int, required=True)
     parser.add_argument("--attempt", type=int, required=True)
-    parser.add_argument("--revision", type=int, default=LOCK["runtimeRevision"])
+    parser.add_argument(
+        "--revision",
+        type=lambda s: int(s) if s else LOCK["runtimeRevision"],
+        default=LOCK["runtimeRevision"],
+    )
     parser.add_argument("--directory", default=".runtime/release")
     parser.add_argument(
         "--publish",
@@ -302,6 +331,10 @@ def main():
         "Unexpected target repository",
     )
     require(args.run_id > 0 and args.attempt > 0, "Invalid build run/attempt")
+    require(
+        args.revision == LOCK["runtimeRevision"],
+        "Revision must match the selected profile",
+    )
     build = api(repo, f"actions/runs/{args.run_id}/attempts/{args.attempt}")
     require(
         build["event"] == "workflow_dispatch"
@@ -334,7 +367,7 @@ def main():
             "--dir",
             directory,
             "--pattern",
-            f"colmap-{LOCK['colmapVersion']}-runtime.{args.revision}-*-run{args.run_id}-attempt{args.attempt}",
+            f"{PROFILE.artifact_prefix}-*-run{args.run_id}-attempt{args.attempt}",
         ]
     )
     assets, data = validate_manifests(
@@ -345,7 +378,7 @@ def main():
         build["head_sha"],
         args.revision,
     )
-    tag = f"colmap-{LOCK['colmapVersion']}-runtime.{args.revision}"
+    tag = PROFILE.artifact_prefix
     assert_new_release(repo, tag)
     index = directory / "RUNTIME-INDEX.json"
     write_json(
@@ -363,9 +396,20 @@ def main():
         f"Offline SIFT vocabulary is bundled at `{LOCK['offlineVocabulary']['path']}` (SHA-256 `{LOCK['offlineVocabulary']['sha256']}`).",
         "COLMAP CPU fallback does not imply other projects can train without a GPU.",
         "",
-        "CUDA SIFT / actual Caspar GPU BA: 未验证. CPU acceptance is not GPU BA acceptance.",
-        "Windows 10 22H2/11 are compatibility targets, not tested desktop environments.",
-        "macOS 14 arm64 is the deployment target; the current hosted runner is macOS 15. Actual macOS 14 execution remains unverified.",
+        *(
+            [
+                "Experimental AMD/HIP profile; not a stable replacement. CUDA and Caspar are disabled; BA uses Ceres CPU.",
+                "Actual AMD HIP SIFT and matching: 未验证. GPU-less hosted CPU acceptance is not real GPU validation.",
+                f"ROCm {LOCK['hip']['release']}; targets: {', '.join(LOCK['architectures'])}.",
+                "Windows requires a compatible AMD driver-provided HIP runtime (even for CPU use). No full HIP SDK is required. Linux uses bundled user-space ROCm and an external AMD kernel driver.",
+            ]
+            if PROFILE.experimental
+            else [
+                "CUDA SIFT / actual Caspar GPU BA: 未验证. CPU acceptance is not GPU BA acceptance.",
+                "Windows 10 22H2/11 are compatibility targets, not tested desktop environments.",
+                "macOS 14 arm64 is the deployment target; the current hosted runner is macOS 15. Actual macOS 14 execution remains unverified.",
+            ]
+        ),
         "",
         "| Platform | Download | SHA-256 |",
         "|---|---|---|",
@@ -377,11 +421,16 @@ def main():
         )
     body += [
         "",
-        f"Usage, licenses, compatibility and source reproduction: https://github.com/{repo}/blob/{build['head_sha']}/doc/runtime-distribution.md",
+        f"Usage, licenses, compatibility and source reproduction: https://github.com/{repo}/blob/{build['head_sha']}/doc/"
+        + (
+            "runtime-amd-experimental.md"
+            if PROFILE.experimental
+            else "runtime-distribution.md"
+        ),
     ]
     notes.write_text("\n".join(body) + "\n", encoding="utf-8")
     print(
-        f"Validated all three original archives for {tag}; publish={args.publish}"
+        f"Validated {len(PROFILE.platforms)} original archives for {tag}; publish={args.publish}"
     )
     if not args.publish:
         return
@@ -405,13 +454,33 @@ def main():
             repo,
             "--verify-tag",
             "--draft",
+            *(
+                ["--prerelease", "--latest=false"]
+                if PROFILE.experimental
+                else []
+            ),
             "--title",
             tag,
             "--notes-file",
             notes,
         ]
     )
-    run(["gh", "release", "edit", tag, "--repo", repo, "--draft=false"])
+    run(
+        [
+            "gh",
+            "release",
+            "edit",
+            tag,
+            "--repo",
+            repo,
+            "--draft=false",
+            *(
+                ["--prerelease", "--latest=false"]
+                if PROFILE.experimental
+                else []
+            ),
+        ]
+    )
 
 
 if __name__ == "__main__":

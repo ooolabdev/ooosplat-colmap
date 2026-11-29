@@ -9,12 +9,18 @@ from common import LOCK, download, extract, read_json, require, write_json
 
 
 def manifest_for_macos(source, destination):
+    return manifest_with_dependencies(
+        source, destination, LOCK["macosDependencies"]["extraDependencies"]
+    )
+
+
+def manifest_with_dependencies(source, destination, extra):
     source, destination = Path(source), Path(destination)
     destination.mkdir()
     manifest = read_json(source / "vcpkg.json")
     # COLMAP 4.2.1 still discovers GLEW even in a CPU-only configuration.
     # The official source manifest normally brings it in via the CUDA feature.
-    for name in LOCK["macosDependencies"]["extraDependencies"]:
+    for name in extra:
         require(
             name not in manifest["dependencies"],
             f"Unexpected pre-existing dependency: {name}",
@@ -25,9 +31,9 @@ def manifest_for_macos(source, destination):
         source / "vcpkg-configuration.json",
         destination / "vcpkg-configuration.json",
     )
-    shutil.copytree(
-        source / "cmake/vcpkg/ports", destination / "cmake/vcpkg/ports"
-    )
+    for subdir in ("cmake/vcpkg/ports", "cmake/vcpkg/triplets"):
+        if (source / subdir).is_dir():
+            shutil.copytree(source / subdir, destination / subdir)
     return destination
 
 

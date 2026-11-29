@@ -12,6 +12,11 @@ See [runtime downloads, verification and reproduction](doc/runtime-distribution.
 and [OOOSplat integration notes](doc/runtime-ooosplat.md), including the
 [focal-length regression](doc/runtime-focal-fix.md). Maintainers should use the
 [versioned runtime profiles](doc/runtime-maintenance.md) to update upstream.
+
+The same `main` branch also contains an opt-in **AMD HIP experimental** profile
+based on the locked official COLMAP 4.3.0 development commit. It targets Windows
+and Linux x64, uses HIP SIFT and CPU Ceres BA, and does not replace the default
+CUDA/Caspar profile. See [AMD experimental build and hardware testing](doc/runtime-amd-experimental.md).
 Packages become available
 only after the real platform builds and acceptance checks pass and a maintainer
 explicitly publishes a Release. No precompiled build success is claimed here.

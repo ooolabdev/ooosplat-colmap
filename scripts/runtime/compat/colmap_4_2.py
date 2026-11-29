@@ -24,6 +24,10 @@ def supports_version(version):
     )
 
 
+def source_license(source):
+    return source / "COPYING.txt"
+
+
 def verify_source_version(source, lock):
     versions = re.findall(
         r'^\s*set\(\s*COLMAP_VERSION\s+"([^"]+)"\s*\)',

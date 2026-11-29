@@ -12,6 +12,7 @@ import time
 from contextlib import contextmanager, suppress
 from pathlib import Path
 
+import hip
 from common import (
     ADAPTER,
     LOCK,
@@ -20,6 +21,7 @@ from common import (
     read_json,
     require,
     run,
+    sha256,
     verify_checksums,
     write_json,
 )
@@ -108,7 +110,18 @@ def sanitized_env(platform):
     for key in list(env):
         normalized = key.upper()
         if normalized.startswith(
-            ("CUDA", "VCPKG", "CCACHE", "DYLD_", "LD_", "QT_")
+            (
+                "CUDA",
+                "HIP",
+                "ROCM",
+                "ROCR",
+                "HSA_",
+                "VCPKG",
+                "CCACHE",
+                "DYLD_",
+                "LD_",
+                "QT_",
+            )
         ) or normalized in (
             "CMAKE_PREFIX_PATH",
             "OPENIMAGEIO_PLUGIN_PATH",
@@ -116,6 +129,9 @@ def sanitized_env(platform):
             "INCLUDE",
             "LIB",
             "LIBPATH",
+            "LLVM_PATH",
+            "GPU_DEVICE_ORDINAL",
+            "AMDGPU_ASIC_ID_TABLE_PATHS",
         ):
             env.pop(key, None)
     if platform == "windows":
@@ -131,6 +147,12 @@ def sanitized_env(platform):
     else:
         env["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin"
     env["CUDA_VISIBLE_DEVICES"] = "-1"
+    if PROFILE.experimental:
+        env.update(
+            HIP_VISIBLE_DEVICES="",
+            ROCR_VISIBLE_DEVICES="",
+            GPU_DEVICE_ORDINAL="",
+        )
     env["LC_ALL"] = "C.UTF-8" if platform == "linux" else "en_US.UTF-8"
     env["OMP_NUM_THREADS"] = "1"
     return env
@@ -157,6 +179,10 @@ def inspect_package(root, platform):
     )
     if PROFILE.has_identity(info):
         PROFILE.check_identity(info)
+    if PROFILE.experimental:
+        PROFILE.check_identity(info)
+        hip.check_metadata(info, platform)
+        hip.check_device_data(root, LOCK, platform, packaged=True)
     check_oiio_provenance(info, platform)
     require(
         info.get("offlineVocabulary") == LOCK["offlineVocabulary"],
@@ -174,7 +200,8 @@ def inspect_package(root, platform):
             f"Wrong feature metadata: {feature}",
         )
     require(
-        info["features"]["CASPAR_ENABLED"] is (platform != "macos"),
+        info["features"]["CASPAR_ENABLED"]
+        is (PROFILE.backend(platform) == "cuda"),
         "Wrong Caspar capability",
     )
     require(
@@ -215,6 +242,22 @@ def inspect_package(root, platform):
         LOCK["offlineVocabulary"]["path"] in covered,
         "Offline vocabulary has no license/component provenance",
     )
+    if PROFILE.experimental:
+        require(
+            all(
+                hip.device_archive_path(entry) in covered
+                for entry in hip.device_entries(LOCK, platform)
+            ),
+            "ROCm device data lacks license provenance",
+        )
+        if platform == "windows":
+            require(
+                components.get("systemDependencies", {}).get(
+                    hip.WINDOWS_DRIVER_RUNTIME
+                )
+                == hip.WINDOWS_DRIVER_REQUIREMENT,
+                "HIP driver runtime must be declared external",
+            )
     env = sanitized_env(platform)
     runtime_files = []
     for path in root.rglob("*"):
@@ -222,6 +265,10 @@ def inspect_package(root, platform):
             continue
         relative = path.relative_to(root).as_posix()
         require(not DRIVERS.match(path.name), "NVIDIA driver was bundled")
+        require(
+            not hip.external_driver(path.name, platform),
+            "AMD driver runtime was bundled",
+        )
         development_suffix = path.suffix.lower() in (
             ".a",
             ".lib",
@@ -275,6 +322,10 @@ def inspect_package(root, platform):
             for name in pe_imports(path):
                 require(
                     DRIVERS.match(name)
+                    or (
+                        PROFILE.experimental
+                        and hip.external_driver(name, platform)
+                    )
                     or (root / "bin" / name).is_file()
                     or name.lower().startswith(("api-ms-win-", "ext-ms-win-"))
                     or (Path(env["SystemRoot"]) / "System32" / name).is_file(),
@@ -345,7 +396,14 @@ def execute(executable, args, root, env, log, platform):
         require(
             not any(
                 p in normalized
-                for p in ("/cellar/", "/vcpkg/", "/cuda/", "/i/x64-")
+                for p in (
+                    "/cellar/",
+                    "/vcpkg/",
+                    "/cuda/",
+                    "/i/x64-",
+                    "/hip/",
+                    "/hip.colmap-hidden/",
+                )
             ),
             f"CPU process loaded a development library: {name}",
         )
@@ -380,12 +438,24 @@ def check_loop_matches(database):
     return len(loops)
 
 
-def local_verify(root, work, platform):
+def local_verify(root, work, platform, external_runtime=None):
     root = Path(root).resolve()
     work = Path(work).resolve() / UNICODE_WORK_DIR
     work.mkdir(parents=True, exist_ok=True)
     info = inspect_package(root, platform)
     env = sanitized_env(platform)
+    if external_runtime is not None:
+        require(
+            PROFILE.experimental and platform == "windows",
+            "Unexpected external test runtime",
+        )
+        external_runtime = Path(external_runtime).resolve()
+        require(
+            sha256(external_runtime / hip.WINDOWS_DRIVER_RUNTIME)
+            == info["hipExternalTestRuntime"]["sha256"],
+            "Wrong isolated AMD runtime test fixture",
+        )
+        env["PATH"] += os.pathsep + str(external_runtime)
     if platform == "macos":
         env["DYLD_PRINT_LIBRARIES"] = "1"
     exe = root / "bin" / ("colmap.exe" if platform == "windows" else "colmap")
@@ -509,6 +579,20 @@ def local_verify(root, work, platform):
         "Ceres BA output is not a valid model",
     )
     require(loaded, "No actual runtime library mappings were observed")
+    if external_runtime is not None:
+        driver_paths = [
+            Path(p).resolve()
+            for p in loaded
+            if hip.external_driver(Path(p).name, platform)
+        ]
+        require(
+            driver_paths
+            and all(
+                p == external_runtime / hip.WINDOWS_DRIVER_RUNTIME
+                for p in driver_paths
+            ),
+            "CPU acceptance did not load the locked external HIP runtime fixture",
+        )
     report = {
         "passed": True,
         "checks": [
@@ -542,13 +626,21 @@ def local_verify(root, work, platform):
             "verifiedLoopPairs": loop_pairs,
         },
     }
+    if PROFILE.experimental:
+        report["environment"]["hipVisibleDevices"] = ""
+        if external_runtime is not None:
+            report["environment"]["hipExternalTestRuntime"] = info[
+                "hipExternalTestRuntime"
+            ]
     write_json(work / "acceptance.json", report)
     return report
 
 
 @contextmanager
 def isolate(build):
-    candidates = [build.root / name for name in ("i", "cuda", "omp", "install")]
+    candidates = [
+        build.root / name for name in ("i", "cuda", "omp", "install", "hip")
+    ]
     renamed = []
     try:
         for source in candidates:
@@ -633,6 +725,8 @@ def verify(build, root):
                 "--rm",
                 "--network=none",
                 "--security-opt=no-new-privileges",
+                "-e",
+                "COLMAP_RUNTIME_PROFILE=" + PROFILE.id,
                 "-v",
                 str(Path(__file__).parent.resolve()) + ":/verify:ro",
                 "-v",
@@ -673,7 +767,14 @@ def verify(build, root):
                 )
                 report = read_acceptance_report(work)
             else:
-                report = local_verify(root, work, build.platform)
+                report = local_verify(
+                    root,
+                    work,
+                    build.platform,
+                    build.root / "hip-driver-test"
+                    if PROFILE.experimental
+                    else None,
+                )
     shutil.copytree(
         work, build.logs / ("acceptance-" + index), dirs_exist_ok=True
     )

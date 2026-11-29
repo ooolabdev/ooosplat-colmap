@@ -10,6 +10,7 @@ import tarfile
 import zipfile
 from pathlib import Path
 
+import hip
 from common import (
     ADAPTER,
     HERE,
@@ -178,6 +179,7 @@ class Collector:
         self.checked = set()
         self.external = {}
         self.platform = build.platform
+        self.backend = PROFILE.backend(build.platform)
         self.owners = {}
         self.files = {}
         for listing in (build.root / "i/vcpkg/info").glob("*.list"):
@@ -189,9 +191,16 @@ class Collector:
         for path in (build.root / "i" / build.triplet).rglob("*"):
             if path.is_file() and runtime_type(path):
                 self.files.setdefault(path.name.lower(), []).append(path)
-        if self.platform != "macos":
+        if self.backend == "cuda":
             for path in (build.root / "cuda").rglob("*"):
                 if path.is_file() and runtime_type(path):
+                    self.files.setdefault(path.name.lower(), []).append(path)
+        elif self.backend == "hip":
+            for path in hip.sdk_candidates(build):
+                if path.is_file() and runtime_type(path):
+                    self.files.setdefault(path.name.lower(), []).append(path)
+            if self.platform == "windows":
+                for path in (build.root / "omp").rglob("*.dll"):
                     self.files.setdefault(path.name.lower(), []).append(path)
 
     def license(self, component, files, version=None, source=None):
@@ -219,6 +228,20 @@ class Collector:
             path = Path(original).resolve()
         if str(path) in self.owners:
             return self.owners[str(path)]
+        if (
+            self.backend == "hip"
+            and self.platform == "windows"
+            and path.is_relative_to(self.build.root / "omp")
+        ):
+            require(
+                sha256(path) == self.build.state["libomp"]["sha256"],
+                "Unverified Windows LLVM OpenMP runtime",
+            )
+            return "libomp"
+        if self.backend == "hip" and path.is_relative_to(
+            hip.site(self.build.root).resolve()
+        ):
+            return hip.owner(self, path)
         if self.platform == "macos":
             require(
                 path.is_relative_to(self.build.root / "omp"),
@@ -295,6 +318,10 @@ class Collector:
             not DRIVERS.match(origin.name),
             f"NVIDIA driver must not be bundled: {origin}",
         )
+        require(
+            not hip.external_driver(origin.name, self.platform),
+            "AMD driver runtime must not be bundled",
+        )
         require("stubs" not in origin.parts, "CUDA stubs must not be bundled")
         component = self.owner(origin)
         directory = directory or (
@@ -319,6 +346,13 @@ class Collector:
 
     def windows(self, path):
         for name in pe_imports(path):
+            if self.backend == "hip" and hip.external_driver(
+                name, self.platform
+            ):
+                self.external[hip.WINDOWS_DRIVER_RUNTIME] = (
+                    hip.WINDOWS_DRIVER_REQUIREMENT
+                )
+                continue
             if DRIVERS.match(name):
                 self.external[name] = (
                     "External NVIDIA driver; GPU execution only"
@@ -493,14 +527,18 @@ def collect(build):
     PROFILE.check_identity(build.state)
     check_oiio_provenance(build.state, build.platform)
     collector = Collector(build)
+    backend = PROFILE.backend(build.platform)
     if build.platform == "linux":
         build.env["LD_LIBRARY_PATH"] = os.pathsep.join(
             str(p)
             for p in (
                 build.stage / "lib",
                 build.root / "i" / build.triplet / "lib",
-                build.root / "cuda/lib",
-                build.root / "cuda/lib64",
+                *(
+                    (build.root / "cuda/lib", build.root / "cuda/lib64")
+                    if backend == "cuda"
+                    else hip.library_path(build.root).split(os.pathsep)
+                ),
                 build.root / "install/lib",
                 build.root / "install/thirdparty",
             )
@@ -515,14 +553,13 @@ def collect(build):
     require(executable.is_file(), "Missing actual installed COLMAP executable")
     collector.license(
         "COLMAP",
-        [build.source / "COPYING.txt"],
+        [ADAPTER.source_license(build.source)],
         LOCK["colmapVersion"],
         LOCK["upstreamCommit"],
     )
     for component in ("VLFeat", "SiftGPU", "PoissonRecon", "Symforce-Caspar"):
-        if (
-            component in ("SiftGPU", "Symforce-Caspar")
-            and build.platform == "macos"
+        if (component == "SiftGPU" and backend == "cpu") or (
+            component == "Symforce-Caspar" and backend != "cuda"
         ):
             continue
         collector.license(
@@ -581,7 +618,7 @@ def collect(build):
             build.state["libomp"],
         )
         collector.copy(build.root / "omp/lib/libomp.dylib")
-    else:
+    elif backend == "cuda":
         all_cuda_texts = []
         for name, entry in build.state["cudaAssembly"].items():
             texts = [build.root / "cuda" / p for p in entry["licenseFiles"]]
@@ -598,6 +635,17 @@ def collect(build):
             LOCK["cuda"]["release"],
             "NVIDIA redistributable archives",
         )
+    elif backend == "hip":
+        hip.collect_runtime(collector)
+        if build.platform == "windows":
+            libomp = build.state["libomp"]
+            collector.license(
+                "libomp",
+                [build.root / "llvm-src/openmp/LICENSE.TXT"],
+                libomp["version"],
+                libomp,
+            )
+            collector.copy(build.root / "omp" / libomp["runtime"])
     # Keep all installed dependency libraries/plugins, excluding development
     # tools and debug variants, on every platform.
     dependency = build.root / "i" / build.triplet
@@ -732,9 +780,10 @@ def collect(build):
                 "sign",
             )
     else:
-        collector.external["NVIDIA CUDA driver (runtime-loaded)"] = (
-            "External GPU-only dependency; not bundled; CUDA SIFT / Caspar execution 未验证"
-        )
+        if backend == "cuda":
+            collector.external["NVIDIA CUDA driver (runtime-loaded)"] = (
+                "External GPU-only dependency; not bundled; CUDA SIFT / Caspar execution 未验证"
+            )
         if build.platform == "linux":
             collector.external["ld-linux-x86-64.so.2"] = "System glibc loader"
             collector.external["GLVND vendor driver (runtime-loaded)"] = (
@@ -749,7 +798,7 @@ def collect(build):
     vocabulary_info = check_vocabulary(destination)
     collector.license(
         "COLMAP-SIFT-vocabulary",
-        [build.source / "COPYING.txt"],
+        [ADAPTER.source_license(build.source)],
         "FAISS-v1-flickr100K-words256K",
         vocabulary_info,
     )
@@ -807,12 +856,8 @@ def collect(build):
             "offlineLoopDetection": True,
             "vocabTreeMatching": True,
         },
-        "cudaRelease": LOCK["cuda"]["release"]
-        if build.platform != "macos"
-        else None,
-        "gpuArchitectures": LOCK["architectures"]
-        if build.platform != "macos"
-        else [],
+        "cudaRelease": LOCK["cuda"]["release"] if backend == "cuda" else None,
+        "gpuArchitectures": LOCK["architectures"] if backend != "cpu" else [],
         "offlineVocabulary": vocabulary_info,
         "compatibilityTarget": {
             "windows": "Windows 10 22H2 / Windows 11 (未实机验证)",
@@ -820,8 +865,8 @@ def collect(build):
             "macos": "macOS 14 arm64",
         }[build.platform],
         "gpuValidation": {
-            "cudaSift": "未验证" if build.platform != "macos" else "不适用",
-            "casparBA": "未验证" if build.platform != "macos" else "不适用",
+            "cudaSift": "未验证" if backend == "cuda" else "不适用",
+            "casparBA": "未验证" if backend == "cuda" else "不适用",
         },
         "bytes": {
             "installedBeforePruning": before,
@@ -829,6 +874,17 @@ def collect(build):
             "definition": "Before: install tree; after: runtime closure plus licenses/fixture, before BUILD-INFO/SHA256SUMS",
         },
     }
+    if backend == "hip":
+        metadata.update(
+            channel="experimental",
+            gpuBackend="hip",
+            rocmRelease=LOCK["hip"]["release"],
+            compatibilityTarget={
+                "windows": "Windows 11 25H2; AMD driver 26.10.41.05 (desktop/GPU 未验证)",
+                "linux": "Ubuntu 22.04/glibc 2.35; GPU subject to AMD ROCm 10.1 hardware/kernel support",
+            }[build.platform],
+        )
+        metadata["gpuValidation"]["hipSift"] = "未验证"
     # Avoid embedding machine-specific source/tool paths as a public interface.
     for key in ("dependencyInventory", "cudaAssembly"):
         metadata.pop(key, None)
@@ -846,7 +902,7 @@ def package(build):
     PROFILE.check_identity(build.state)
     PROFILE.check_identity(read_json(build.stage / "BUILD-INFO.json"))
     name = (
-        f"colmap-{LOCK['colmapVersion']}-runtime.{LOCK['runtimeRevision']}-{build.platform}-"
+        f"{PROFILE.artifact_prefix}-{build.platform}-"
         f"{PLATFORMS[build.platform]}-{build.state['scriptCommit'][:8]}-"
         f"run{build.state['runId']}-attempt{build.state['runAttempt']}"
     )
@@ -913,6 +969,11 @@ def package(build):
         "validation": report,
         "buildInfoSha256": sha256(unpacked / "BUILD-INFO.json"),
         "gpuValidation": unpacked_info["gpuValidation"],
+        **(
+            {"gpuBackend": "hip", "rocmRelease": LOCK["hip"]["release"]}
+            if PROFILE.experimental
+            else {}
+        ),
     }
     write_json(output / (name + ".manifest.json"), manifest)
     (output / (archive.name + ".sha256")).write_text(
