@@ -21,6 +21,7 @@ from compat import get_adapter
 from config import build_matrix, load_profile, validate_hip_lock
 from focal_smoke import expected_cases
 from oiio_patch import patch_identity
+from runtime import final_link_command
 
 PROFILE_ID = "4.3.0.dev0-66c958b2-hip-experimental.1"
 
@@ -205,6 +206,23 @@ class HipProfileTests(unittest.TestCase):
                 "windows", {}, {}, "x64-windows-release", lock=self.lock
             ),
         )
+
+    def test_response_file_expanded_executable_link_rule(self):
+        command = "D:/h/hip/clang++.exe input.obj D:/h/omp/lib/libomp.lib D:/h/i/x64-windows-release/lib/OpenImageIO.lib -o colmap.exe"
+        entry = {"output": "src/colmap/exe/colmap.exe", "command": command}
+        self.assertEqual(final_link_command([entry], "windows"), command)
+        with self.assertRaisesRegex(RuntimeError, "Unexpanded"):
+            final_link_command(
+                [
+                    {
+                        **entry,
+                        "command": "clang++ @CMakeFiles/colmap_main.rsp -o colmap.exe",
+                    }
+                ],
+                "windows",
+            )
+        with self.assertRaisesRegex(RuntimeError, "ambiguous"):
+            final_link_command([entry, entry], "windows")
 
 
 class HipReleaseTests(unittest.TestCase):

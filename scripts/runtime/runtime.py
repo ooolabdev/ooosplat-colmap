@@ -156,6 +156,37 @@ def linux_chainload_toolchain(vcpkg):
     )
 
 
+def final_link_command(compdb, platform):
+    """Read the actual executable link rule from Ninja compdb -x.
+
+    CMake's long Windows Clang/HIP link line uses a response file; Ninja
+    -t commands prints the unexpanded @file, even before it exists on disk.
+    The same Ninja -t compdb -x used for compile audit expands rspfile_content.
+    """
+    executable = "colmap.exe" if platform == "windows" else "colmap"
+    target = "src/colmap/exe/" + executable
+    matches = [
+        entry["command"]
+        for entry in compdb
+        if (
+            entry.get("output", "").replace("\\", "/") == target
+            or entry.get("output", "").replace("\\", "/").endswith("/" + target)
+        )
+    ]
+    require(
+        len(matches) == 1,
+        "Missing or ambiguous actual COLMAP executable link rule",
+    )
+    command = matches[0]
+    require(
+        not re.search(
+            r'(?:^|\s)["\']?@(?!rpath/|loader_path/|executable_path/)', command
+        ),
+        "Unexpanded COLMAP link response file",
+    )
+    return command
+
+
 class Build:
     def __init__(self, platform, root):
         self.platform = platform
@@ -1240,15 +1271,18 @@ class Build:
             )
             or k == "OpenImageIO_DIR"
         }
-        link_commands = self.execute(
-            [self.tool("ninja"), "-C", self.build, "-t", "commands"],
-            "actual-commands",
+        link_commands = final_link_command(actual, self.platform)
+        (self.logs / "actual-link-command.log").write_text(
+            link_commands + "\n", encoding="utf8"
         )
         self.state["openImageIOLinkLibraries"] = check_oiio_link_commands(
             link_commands, oiio_prefix, self.platform
         )
         if self.platform == "macos":
-            check_macos_link_commands(link_commands, self.state["brewPrefix"])
+            check_macos_link_commands(
+                "\n".join(entry["command"] for entry in actual),
+                self.state["brewPrefix"],
+            )
         elif self.backend == "hip" and self.platform == "windows":
             normalized = link_commands.replace("\\", "/").casefold()
             omp = (
