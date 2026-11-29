@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "patches": {
+    "oiio-xmp-rational-3.1.14.0-p2": {
+      "target": "vcpkg/openimageio",
+      "vcpkgCommit": "127402f1c75bb3d5ff6bce04b285faa4930a5aca",
+      "version": "3.1.14.0",
+      "basePortTree": "648091caae50e7dddcf995b073c560e2fa187cb3",
+      "basePortVersion": 1,
+      "portVersion": 2,
+      "patch": "patches/openimageio-3.1.14.0-xmp-rational.patch",
+      "patchSha256": "befec851887c311819c4c4e1bb157f4d109c88c0970444defc35b266020b7bca",
+      "platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ],
+      "requiredChecks": [
+        "xmp-rational-focal-length"
+      ],
+      "issue": "https://github.com/ooolabdev/ooosplat/issues/73",
+      "retireWhen": "The locked upstream OpenImageIO port passes the focal-length regression without this patch."
+    }
+  }
+}

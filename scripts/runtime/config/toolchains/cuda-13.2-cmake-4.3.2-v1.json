@@ -1,55 +1,6 @@
 {
   "schemaVersion": 1,
-  "colmapVersion": "4.2.1",
-  "upstreamRepository": "https://github.com/colmap/colmap.git",
-  "upstreamCommit": "bd1fcf654d2dd8fefa1466999c190a246f83f4b9",
-  "runtimeRevision": 2,
-  "openImageIOPatch": {
-    "vcpkg": {
-      "version": "3.1.14.0",
-      "upstreamCommit": "cfff4af80854f9fa4035929d64308cd253700bc1",
-      "basePortTree": "648091caae50e7dddcf995b073c560e2fa187cb3",
-      "basePortVersion": 1,
-      "portVersion": 2,
-      "sourceSha512": "dd5cb30edf8d6c2d61260cc2d91a7a29bbad11b18f83af93527f9308bff0e24b218584635fdad6a154a2c32f0c8c12a458a86261c76c36d9aa41106af8533a39",
-      "patch": "patches/openimageio-3.1.14.0-xmp-rational.patch",
-      "patchSha256": "befec851887c311819c4c4e1bb157f4d109c88c0970444defc35b266020b7bca"
-    }
-  },
-  "macosDependencies": {
-    "deploymentTarget": "14.0",
-    "extraDependencies": ["glew"],
-    "libomp": {
-      "version": "20.1.8",
-      "openmp": {
-        "url": "https://github.com/llvm/llvm-project/releases/download/llvmorg-20.1.8/openmp-20.1.8.src.tar.xz",
-        "sha256": "b21c04ee9cbe56e200c5d83823765a443ee6389bbc3f64154c96e94016e6cee9"
-      },
-      "cmake": {
-        "url": "https://github.com/llvm/llvm-project/releases/download/llvmorg-20.1.8/cmake-20.1.8.src.tar.xz",
-        "sha256": "3319203cfd1172bbac50f06fa68e318af84dcb5d65353310c0586354069d6634"
-      }
-    }
-  },
-  "offlineVocabulary": {
-    "url": "https://github.com/colmap/colmap/releases/download/3.11.1/vocab_tree_faiss_flickr100K_words256K.bin",
-    "sha256": "96ca8ec8ea60b1f73465aaf2c401fd3b3ca75cdba2d3c50d6a2f6f760f275ddc",
-    "bytes": 72412636,
-    "path": "lib/colmap/vocab_tree_faiss_flickr100K_words256K.bin",
-    "sourceRelease": "3.11.1",
-    "fileVersion": 1,
-    "descriptorDimension": 128,
-    "embeddingDimension": 64,
-    "featureType": "SIFT",
-    "purpose": "Offline vocabulary retrieval and sequential loop detection"
-  },
-  "msvcRuntimeLicense": {
-    "url": "https://visualstudio.microsoft.com/wp-content/uploads/2021/09/Visual-C-Runtime-2015-2022-License-1.docx",
-    "sha256": "f1e3d56ceb2ad68aae0711b910375009e651ac5530fa0760f0dea6e81e54fae1",
-    "bytes": 39644,
-    "title": "Microsoft Visual C++ Runtime 2015-2022 Software License Terms",
-    "directoryUrl": "https://visualstudio.microsoft.com/license-terms/vs2022-cruntime/"
-  },
+  "id": "cuda-13.2-cmake-4.3.2-v1",
   "vcpkgCommit": "127402f1c75bb3d5ff6bce04b285faa4930a5aca",
   "cmakeVersion": "4.3.2",
   "ninjaVersion": "1.12.1",
@@ -62,16 +13,6 @@
     90,
     100,
     120
-  ],
-  "disabledFeatures": [
-    "GUI_ENABLED",
-    "OPENGL_ENABLED",
-    "MVS_ENABLED",
-    "ONNX_ENABLED",
-    "CGAL_ENABLED",
-    "LSD_ENABLED",
-    "DOWNLOAD_ENABLED",
-    "TESTS_ENABLED"
   ],
   "tools": {
     "windows": {
@@ -289,6 +230,20 @@
     "redistributionManifest": {
       "url": "https://developer.download.nvidia.com/compute/cuda/redist/redistrib_13.2.0.json",
       "sha256": "8ce26ee1cb7ff13286f20dd2c6efbe268776bb13d71108c69cd04453b9d85d2b"
+    }
+  },
+  "macosDependencies": {
+    "deploymentTarget": "14.0",
+    "libomp": {
+      "version": "20.1.8",
+      "openmp": {
+        "url": "https://github.com/llvm/llvm-project/releases/download/llvmorg-20.1.8/openmp-20.1.8.src.tar.xz",
+        "sha256": "b21c04ee9cbe56e200c5d83823765a443ee6389bbc3f64154c96e94016e6cee9"
+      },
+      "cmake": {
+        "url": "https://github.com/llvm/llvm-project/releases/download/llvmorg-20.1.8/cmake-20.1.8.src.tar.xz",
+        "sha256": "3319203cfd1172bbac50f06fa68e318af84dcb5d65353310c0586354069d6634"
+      }
     }
   }
 }

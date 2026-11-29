@@ -1,0 +1,2 @@
+# These are byte-for-byte NVIDIA metadata snapshots, not normalized JSON.
+cuda-*.json -text whitespace=cr-at-eol

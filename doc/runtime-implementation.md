@@ -1,6 +1,9 @@
 <!-- SPDX-License-Identifier: BSD-3-Clause -->
 # 实施交付记录（2026-10-04）
 
+本页保留初始实现时的历史文件清单；当前版本配置与后续维护方式见
+[版本维护指南](runtime-maintenance.md)。
+
 工作目录为 `E:\Project\ooosplat-colmap`，origin 为
 `https://github.com/ooolabdev/ooosplat-colmap.git`。
 克隆后初始工作区干净，fork HEAD 为 `26600f8f660ef8abfa0872c078ed917ab8e60d5c`。

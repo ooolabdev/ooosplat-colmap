@@ -14,9 +14,11 @@ import time
 from pathlib import Path
 
 from common import (
+    ADAPTER,
     HERE,
     LOCK,
     PLATFORMS,
+    PROFILE,
     canonical_path,
     check_cmake,
     check_cuda,
@@ -170,6 +172,9 @@ class Build:
         self.state = (
             read_json(self.state_file) if self.state_file.exists() else {}
         )
+        self.profile_snapshot = self.logs / "resolved-profile.json"
+        if self.state:
+            self.check_profile_identity()
         self.env = os.environ.copy()
         if self.platform == "windows":
             self.env = normalize_windows_environment(self.env)
@@ -225,7 +230,16 @@ class Build:
     def tool(self, name):
         return self.state["tools"][name]
 
+    def check_profile_identity(self):
+        PROFILE.check_identity(self.state)
+        require(
+            self.profile_snapshot.is_file()
+            and self.profile_snapshot.read_bytes() == PROFILE.snapshot_bytes(),
+            "Resolved runtime profile changed; use a fresh build root",
+        )
+
     def save(self):
+        self.check_profile_identity()
         write_json(self.state_file, self.state)
 
     def execute(self, args, name, **kwargs):
@@ -276,6 +290,7 @@ class Build:
             self.root / "ccache",
         ):
             directory.mkdir(parents=True, exist_ok=True)
+        self.profile_snapshot.write_bytes(PROFILE.snapshot_bytes())
         emit(os.environ.get("GITHUB_OUTPUT"), "root", self.root)
         tools = {}
         for name, entry in LOCK["tools"][self.platform].items():
@@ -302,6 +317,8 @@ class Build:
             )
         self.state = {
             "schemaVersion": 1,
+            **PROFILE.identity(),
+            "vcpkgRegistryBaseline": PROFILE.vcpkg_registry_baseline,
             "platform": self.platform,
             "architecture": PLATFORMS[self.platform],
             "tools": tools,
@@ -418,13 +435,8 @@ class Build:
         checkout(
             LOCK["upstreamRepository"], LOCK["upstreamCommit"], self.source
         )
-        require(
-            re.search(
-                r'set\(COLMAP_VERSION "4\.2\.1"\)',
-                (self.source / "CMakeLists.txt").read_text(),
-            ),
-            "Unexpected COLMAP source version",
-        )
+        ADAPTER.verify_source_version(self.source, LOCK)
+        PROFILE.verify_source_registry(self.source)
         self.save()
         for key, value in {
             "runtime_root": self.root,
@@ -517,6 +529,8 @@ class Build:
             ),
             "Modified upstream source",
         )
+        ADAPTER.verify_source_version(self.source, LOCK)
+        PROFILE.verify_source_registry(self.source)
         identity = self.compiler_identity()
         cuda_sources = list(
             (self.source / "src/thirdparty/Symforce-Caspar/generated/f32").glob(
@@ -671,7 +685,7 @@ class Build:
             "defaultFeatures": False,
             "features": ["cuda"] if self.platform != "macos" else [],
             "forceLockedCMakeAndNinja": True,
-            "openImageIOPatch": oiio_patch_identity(self.platform),
+            **PROFILE.dependency_identity(),
             "macosDependencies": LOCK["macosDependencies"]
             if self.platform == "macos"
             else None,
@@ -690,7 +704,8 @@ class Build:
             ),
         }
         patch = oiio_patch_file(self.platform)
-        files[patch.relative_to(HERE).as_posix()] = sha256(patch)
+        if patch is not None:
+            files[patch.relative_to(HERE).as_posix()] = sha256(patch)
         files["scripts/runtime/oiio_patch.py"] = sha256(HERE / "oiio_patch.py")
         if self.platform == "macos":
             files["scripts/runtime/macos_dependencies.py"] = sha256(
@@ -720,6 +735,7 @@ class Build:
             == oiio_patch_identity(self.platform),
             "OpenImageIO patch changed after preflight",
         )
+        PROFILE.verify_source_registry(self.source)
         memory = available_memory()
         jobs = max(1, min(2, os.cpu_count() or 1, int(memory / (3 * 1024**3))))
         self.env["VCPKG_MAX_CONCURRENCY"] = str(jobs)
@@ -861,6 +877,9 @@ class Build:
             "vcpkg": status,
             "libomp": self.state.get("libomp"),
             "homebrewBuildTools": self.state.get("homebrewBuildTools"),
+            "colmapCmakeOptions": sorted(
+                ADAPTER.cmake_flags(LOCK, self.platform)
+            ),
         }
         self.state["compilerCacheFamily"] = (
             self.state["cacheFamily"] + "-" + digest(inventory)[:16]
@@ -886,12 +905,8 @@ class Build:
             "-DCMAKE_INSTALL_PREFIX=" + str(self.root / "install"),
             "-DCMAKE_INSTALL_LIBDIR=lib",
             "-DCMAKE_MAKE_PROGRAM:FILEPATH=" + self.tool("ninja"),
-            "-DCASPAR_USE_DOUBLE=OFF",
             "-DCMAKE_CXX_COMPILER:FILEPATH="
             + self.state["toolchain"]["compiler"],
-            "-DCOLMAP_HASH_MAP_BACKEND=STD",
-            "-DCCACHE_ENABLED=ON",
-            "-DHIP_ENABLED=OFF",
             "-DCMAKE_TOOLCHAIN_FILE="
             + str(self.root / "v/scripts/buildsystems/vcpkg.cmake"),
             "-DVCPKG_TARGET_TRIPLET=" + self.triplet,
@@ -901,7 +916,7 @@ class Build:
             "-DVCPKG_OVERLAY_PORTS=" + str(self.root / "ports"),
             "-DOpenImageIO_DIR:PATH="
             + str(self.root / "i" / self.triplet / "share/openimageio"),
-            *[f"-D{name}=OFF" for name in LOCK["disabledFeatures"]],
+            *ADAPTER.cmake_flags(LOCK, self.platform),
         ]
         if self.platform == "windows":
             manifest = self.root / "tools/windows-utf8.manifest"
@@ -924,8 +939,6 @@ class Build:
         if self.platform == "macos":
             omp = str(self.root / "omp")
             flags += [
-                "-DCUDA_ENABLED=OFF",
-                "-DCASPAR_ENABLED=OFF",
                 "-DCMAKE_OSX_ARCHITECTURES=arm64",
                 "-DCMAKE_OSX_DEPLOYMENT_TARGET="
                 + LOCK["macosDependencies"]["deploymentTarget"],
@@ -942,8 +955,6 @@ class Build:
             ]
         else:
             flags += [
-                "-DCUDA_ENABLED=ON",
-                "-DCASPAR_ENABLED=ON",
                 "-DCMAKE_CUDA_COMPILER:FILEPATH=" + str(self.nvcc),
                 "-DCUDAToolkit_ROOT:PATH=" + str(self.root / "cuda"),
                 "-DCMAKE_CUDA_ARCHITECTURES:STRING="

@@ -5,7 +5,7 @@
 COLMAP 上游版本仍为 `4.2.1`；当前待构建的打包修订版本为 `runtime.2`，
 包含 [OpenImageIO XMP 分数焦距修复](runtime-focal-fix.md)。`runtime.2` 尚未完成真实三平台编译与解压验收。
 已经发布的 [runtime.1](https://github.com/ooolabdev/ooosplat-colmap/releases/tag/colmap-4.2.1-runtime.1)
-保持不变。新版本发布标签为 `colmap-4.2.1-runtime.2`；修订运行包时增加锁定文件中的 `runtimeRevision`，
+保持不变。新版本发布标签为 `colmap-4.2.1-runtime.2`；修订运行包时新建对应 `runtimeRevision` 的发布配置，
 上游版本与运行时修订号分别管理，禁止覆盖已有标签或资产。
 
 ## 下载与解压
@@ -187,7 +187,8 @@ Release 有独立并发锁。发布先原子创建新标签，再创建带原始
 ## 从源码复现
 
 获取 Release 标注的 **scriptCommit**，检出此 fork 的该提交。脚本自动在独立短目录
-检出并校验固定上游源码；不编译 fork HEAD。`scripts/runtime/toolchain-lock.json`
+检出并校验固定上游源码；不编译 fork HEAD。活动发布配置位于
+`scripts/runtime/config/active-profile.json`；引用的版本、工具链、资源和补丁配置共同
 锁定 CMake 4.3.2、Ninja 1.12.1、ccache 4.13.6、vcpkg
 `127402f1c75bb3d5ff6bce04b285faa4930a5aca`、CUDA 13.2.0 的官方 URL 和 SHA-256。
 CUDA 从官方 redistributable 组件组装为开发工具链，保留官方 SDK 元数据原文、
@@ -251,6 +252,6 @@ python -m ruff format --check scripts/runtime
 python -m unittest discover -s scripts/runtime/tests -v
 ```
 
-测试的 CUDA JSON 来自锁定文件列出的 NVIDIA 官方元数据，包含原始下载摘要，
+测试的 CUDA JSON 来自工具链配置列出的 NVIDIA 官方元数据，保存原始字节及下载摘要，
 测试覆盖 LF/CRLF、缺字段、混装、编译器和路径配置错误及分发阻断。
 这些本地脚本测试不等于三平台构建或真实 GPU 验收。

@@ -6,8 +6,7 @@ import shutil
 from pathlib import Path
 
 from common import (
-    HERE,
-    LOCK,
+    PROFILE,
     canonical_path,
     read_json,
     require,
@@ -15,47 +14,59 @@ from common import (
     sha256,
     write_json,
 )
+from config import checked_patch_path
 
 
-def patch_identity(platform):
+def patch_identity(platform, profile=PROFILE):
     require(
         platform in ("windows", "linux", "macos"), "Unknown OpenImageIO target"
     )
-    return dict(LOCK["openImageIOPatch"]["vcpkg"])
+    identity = profile.lock["openImageIOPatch"]["vcpkg"]
+    return dict(identity) if identity is not None else None
 
 
-def patch_file(platform):
-    identity = patch_identity(platform)
-    path = HERE / identity["patch"]
-    require(
-        path.is_file() and sha256(path) == identity["patchSha256"],
-        "OpenImageIO XMP focal-length patch is missing or changed",
+def patch_file(platform, profile=PROFILE):
+    identity = patch_identity(platform, profile)
+    if identity is None:
+        return None
+    return checked_patch_path(
+        profile.root, identity["patch"], identity["patchSha256"]
     )
-    return path
 
 
-def create_overlay(original, overlays):
-    """Keep all original port features and patches; append only this repair."""
-    identity = patch_identity("windows")
-    source = patch_file("windows")
+def create_overlay(original, overlays, profile=PROFILE):
+    """Copy the locked base port, appending the selected repair only if active.
+
+    An unpatched profile still selects this exact recipe via the overlay,
+    rather than allowing the registry to resolve a different OpenImageIO.
+    """
+    base = profile.openimageio_port
+    identity = patch_identity("windows", profile)
+    source = patch_file("windows", profile)
     original = Path(original)
     manifest = read_json(original / "vcpkg.json")
     require(
         manifest.get("name") == "openimageio"
-        and manifest.get("version") == identity["version"]
-        and manifest.get("port-version") == identity["basePortVersion"],
+        and manifest.get("version") == base["version"]
+        and manifest.get("port-version", 0) == base["basePortVersion"],
         "Unexpected base OpenImageIO port version",
     )
     recipe = (original / "portfile.cmake").read_text(encoding="utf-8")
     require(
-        recipe.count("set(PATCHES\n") == 1
-        and recipe.count("PATCHES ${PATCHES}") == 1
-        and f"SHA512 {identity['sourceSha512']}" in recipe,
+        f"SHA512 {base['sourceSha512']}" in recipe,
         "Unexpected OpenImageIO port recipe",
     )
+    if identity is not None:
+        require(
+            recipe.count("set(PATCHES\n") == 1
+            and recipe.count("PATCHES ${PATCHES}") == 1,
+            "Unexpected OpenImageIO port recipe patch anchor",
+        )
     target = Path(overlays) / "openimageio"
     require(not target.exists(), "OpenImageIO overlay must be fresh")
     shutil.copytree(original, target)
+    if identity is None:
+        return target.parent
     shutil.copy2(source, target / source.name)
     (target / "portfile.cmake").write_text(
         recipe.replace("set(PATCHES\n", f"set(PATCHES\n    {source.name}\n", 1),
@@ -71,26 +82,33 @@ def create_overlay(original, overlays):
     return target.parent
 
 
-def prepare_vcpkg_overlay(vcpkg, overlays):
-    identity = patch_identity("windows")
+def prepare_vcpkg_overlay(vcpkg, overlays, profile=PROFILE):
+    base = profile.openimageio_port
     prefix = ["git", "-C", vcpkg]
     require(
-        run([*prefix, "rev-parse", "HEAD"]).strip() == LOCK["vcpkgCommit"],
+        run([*prefix, "rev-parse", "HEAD"]).strip()
+        == profile.lock["vcpkgCommit"],
         "Wrong vcpkg checkout for the OpenImageIO overlay",
     )
     require(
         run([*prefix, "rev-parse", "HEAD:ports/openimageio"]).strip()
-        == identity["basePortTree"]
+        == base["basePortTree"]
         and not run(
             [*prefix, "status", "--porcelain", "--", "ports/openimageio"]
         ).strip(),
         "Base OpenImageIO port is not the locked, clean upstream tree",
     )
-    return create_overlay(Path(vcpkg) / "ports/openimageio", overlays)
+    return create_overlay(Path(vcpkg) / "ports/openimageio", overlays, profile)
 
 
-def installed_port(status, triplet):
-    identity = patch_identity("windows")
+def installed_port(status, triplet, profile=PROFILE):
+    identity = patch_identity("windows", profile)
+    base = profile.openimageio_port
+    port_version = (
+        identity["portVersion"]
+        if identity is not None
+        else base["basePortVersion"]
+    )
     records = []
     for stanza in status.replace("\r\n", "\n").split("\n\n"):
         fields = dict(
@@ -107,15 +125,15 @@ def installed_port(status, triplet):
     require(len(records) == 1, "Missing/ambiguous installed OpenImageIO port")
     record = records[0]
     require(
-        record.get("Version") == identity["version"]
-        and record.get("Port-Version") == str(identity["portVersion"])
+        record.get("Version") == base["version"]
+        and record.get("Port-Version", "0") == str(port_version)
         and record.get("Status") == "install ok installed"
         and record.get("Abi"),
-        "vcpkg did not install the patched OpenImageIO port",
+        "vcpkg did not install the selected OpenImageIO port",
     )
     return {
         "version": record["Version"],
-        "portVersion": int(record["Port-Version"]),
+        "portVersion": port_version,
         "abi": record["Abi"],
         "triplet": triplet,
     }
@@ -159,8 +177,9 @@ def check_link_commands(commands, prefix, platform):
     return paths
 
 
-def check_provenance(info, platform):
+def check_provenance(info, platform, profile=PROFILE):
     require(
-        info.get("openImageIOPatch") == patch_identity(platform),
+        "openImageIOPatch" in info
+        and info["openImageIOPatch"] == patch_identity(platform, profile),
         "Missing/wrong OpenImageIO focal-length patch provenance",
     )

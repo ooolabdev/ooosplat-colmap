@@ -14,8 +14,14 @@ import urllib.request
 import zipfile
 from pathlib import Path, PurePosixPath
 
+from compat import get_adapter
+from config import load_profile
+
 HERE = Path(__file__).resolve().parent
-LOCK = json.loads((HERE / "toolchain-lock.json").read_text(encoding="utf-8"))
+PROFILE = load_profile(HERE)
+# Stable compatibility interface for the existing build and validation code.
+LOCK = PROFILE.lock
+ADAPTER = get_adapter(PROFILE.compatibility_adapter, LOCK["colmapVersion"])
 PLATFORMS = {"windows": "x64", "linux": "x64", "macos": "arm64"}
 
 
@@ -194,17 +200,8 @@ def parse_cache(text):
 
 def check_cmake(cache_text, compiler_text, platform, nvcc=None):
     cache = parse_cache(cache_text)
-    for name in LOCK["disabledFeatures"]:
-        require(cache.get(name) == "OFF", f"Feature must be OFF: {name}")
+    ADAPTER.check_cmake_features(cache, LOCK, platform)
     enabled = platform != "macos"
-    for name in ("CUDA_ENABLED", "CASPAR_ENABLED"):
-        require(
-            cache.get(name) == ("ON" if enabled else "OFF"), f"Wrong {name}"
-        )
-    require(
-        cache.get("CASPAR_USE_DOUBLE") == "OFF",
-        "Caspar must be single precision",
-    )
     if enabled:
         selected = re.search(
             r'set\(CMAKE_CUDA_COMPILER "([^"]+)"\)', compiler_text
@@ -301,7 +298,10 @@ def check_paths(paths, temp, platform):
     return records[:10]
 
 
-def compatible_key(platform, toolchain, dependency_files, triplet):
+def compatible_key(
+    platform, toolchain, dependency_files, triplet, *, lock=None
+):
+    lock = LOCK if lock is None else lock
     return (
         "colmap-runtime-v1-"
         + platform
@@ -310,17 +310,17 @@ def compatible_key(platform, toolchain, dependency_files, triplet):
             {
                 "architecture": PLATFORMS[platform],
                 "toolchain": toolchain,
-                "cuda": LOCK["cuda"] if platform != "macos" else None,
-                "vcpkg": LOCK["vcpkgCommit"],
+                "cuda": lock["cuda"] if platform != "macos" else None,
+                "vcpkg": lock["vcpkgCommit"],
                 "triplet": triplet,
                 "dependencies": dependency_files,
-                "features": LOCK["disabledFeatures"],
+                "features": lock["disabledFeatures"],
                 "casparDouble": False,
                 "buildType": "Release",
                 "hashBackend": "STD",
-                "cmake": LOCK["cmakeVersion"],
-                "ninja": LOCK["ninjaVersion"],
-                "ccache": LOCK["ccacheVersion"],
+                "cmake": lock["cmakeVersion"],
+                "ninja": lock["ninjaVersion"],
+                "ccache": lock["ccacheVersion"],
             }
         )[:32]
     )
