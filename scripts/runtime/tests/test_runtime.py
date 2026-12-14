@@ -17,6 +17,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import vocab_blas
 from bundle import (
     LINUX_SYSTEM,
     Collector,
@@ -46,9 +47,15 @@ from common import (
     write_json,
 )
 from compiler_launcher import normalize_argument
+from config import load_profile
 from focal_smoke import expected_cases
 from oiio_patch import patch_identity
-from release import CHECKS, assert_new_release, validate_manifests
+from release import (
+    CHECKS,
+    archive_metadata,
+    assert_new_release,
+    validate_manifests,
+)
 from runtime import (
     Build,
     linux_chainload_toolchain,
@@ -735,18 +742,18 @@ class ReleaseTests(unittest.TestCase):
     def setUp(self):
         self.vocabulary = lock_small_vocabulary(self)
 
-    def make_archives(self, root, *, with_profile=True):
+    def make_archives(self, root, *, with_profile=True, profile=PROFILE):
         for platform, arch in PLATFORMS.items():
             includes_profile = with_profile is True or (
                 isinstance(with_profile, set) and platform in with_profile
             )
             info = {
                 "schemaVersion": 1,
-                **(PROFILE.identity() if includes_profile else {}),
+                **(profile.identity(platform) if includes_profile else {}),
                 "repository": "ooolabdev/ooosplat-colmap",
                 "platform": platform,
                 "architecture": arch,
-                "runtimeRevision": LOCK["runtimeRevision"],
+                "runtimeRevision": profile.lock["runtimeRevision"],
                 "runId": "42",
                 "runAttempt": "1",
                 "scriptCommit": "a" * 40,
@@ -781,6 +788,29 @@ class ReleaseTests(unittest.TestCase):
                 else [],
                 "offlineVocabulary": dict(LOCK["offlineVocabulary"]),
             }
+            if profile.source_patch(platform):
+                validation = info["cpuValidation"]
+                blas = b"OpenBLAS release validation fixture"
+                info["dependencyRecipe"] = {"openblas": vocab_blas.recipe()}
+                info["vocabOpenBLAS"] = {
+                    **vocab_blas.EXPECTED,
+                    "sha256": hashlib.sha256(blas).hexdigest(),
+                }
+                validation["vocabOpenBLAS"] = info["vocabOpenBLAS"]
+                validation["checks"].append(vocab_blas.CHECK)
+                validation["checks"].append("vocab-index-parity")
+                validation["vocabIndex"] = {
+                    n: {"indexSha256": "1" * 64, "candidatesSha256": "2" * 64}
+                    for n in ("1", "2", "-1")
+                }
+                validation["vocabIndex"]["-1"]["autoBudget"] = {
+                    "target": 1,
+                    "hardware": 4,
+                    "affinity": 4,
+                    "omp_max": 1,
+                    "phys_mib": 8192,
+                    "commit_mib": 8192,
+                }
             folder = root / platform
             folder.mkdir()
             # Metadata gate fixtures never execute a pretend COLMAP binary.
@@ -795,6 +825,9 @@ class ReleaseTests(unittest.TestCase):
                 if platform == "windows"
                 else "bin/colmap": b"fixture",
             }
+            if edit := profile.source_patch(platform):
+                entries["bin/colmap.exe"] += edit["id"].encode() + b"\0"
+                entries["bin/openblas.dll"] = blas
             entries["SHA256SUMS"] = (
                 "\n".join(
                     f"{hashlib.sha256(content).hexdigest()}  {name}"
@@ -828,15 +861,94 @@ class ReleaseTests(unittest.TestCase):
                 f"{digest}  {archive.name}\n"
             )
 
-    def validate(self, root):
+    def validate(self, root, profile=PROFILE):
         return validate_manifests(
             root,
             "ooolabdev/ooosplat-colmap",
             42,
             1,
             "a" * 40,
-            LOCK["runtimeRevision"],
+            profile.lock["runtimeRevision"],
         )
+
+    def test_candidate_archive_requires_patch_and_parity_evidence(self):
+        profile = load_profile(profile_id="4.2.1-runtime.3")
+        profile.lock["offlineVocabulary"] = LOCK["offlineVocabulary"]
+        with (
+            patch("release.PROFILE", profile),
+            patch("release.LOCK", profile.lock),
+            tempfile.TemporaryDirectory() as directory,
+        ):
+            root = Path(directory)
+            self.make_archives(root, profile=profile)
+            self.validate(root, profile)
+            path = root / "windows/runtime.manifest.json"
+            manifest = read_json(path)
+            for fault in ("no-default", "wrong-target", "different-index"):
+                data = copy.deepcopy(manifest)
+                runs = data["validation"]["vocabIndex"]
+                if fault == "no-default":
+                    del runs["-1"]
+                elif fault == "wrong-target":
+                    runs["-1"]["autoBudget"]["target"] = 3
+                else:
+                    runs["-1"]["indexSha256"] = "3" * 64
+                write_json(path, data)
+                with (
+                    self.subTest(fault=fault),
+                    self.assertRaisesRegex(RuntimeError, "vocabulary indexing"),
+                ):
+                    self.validate(root, profile)
+            for key in ("sourcePatch", "vocabIndex", "vocabOpenBLAS"):
+                data = copy.deepcopy(manifest)
+                if key == "sourcePatch":
+                    data.pop(key)
+                else:
+                    data["validation"].pop(key)
+                write_json(path, data)
+                with self.assertRaises(RuntimeError):
+                    self.validate(root, profile)
+
+    def test_candidate_requires_the_exact_exercised_openblas_dll(self):
+        profile = load_profile(profile_id="4.2.1-runtime.3")
+        profile.lock["offlineVocabulary"] = LOCK["offlineVocabulary"]
+        with (
+            patch("release.PROFILE", profile),
+            patch("release.LOCK", profile.lock),
+            tempfile.TemporaryDirectory() as directory,
+        ):
+            root = Path(directory)
+            self.make_archives(root, profile=profile)
+            with zipfile.ZipFile(root / "windows/runtime.zip") as original:
+                entries = {
+                    name: original.read(name)
+                    for name in original.namelist()
+                    if name != "SHA256SUMS"
+                }
+            for fault in ("missing", "replaced", "duplicate"):
+                files = entries.copy()
+                if fault == "missing":
+                    del files["bin/openblas.dll"]
+                elif fault == "replaced":
+                    files["bin/openblas.dll"] = b"unverified DLL"
+                else:
+                    files["bin/OPENBLAS.DLL"] = files["bin/openblas.dll"]
+                # Even a valid internal checksum cannot override which DLL
+                # ran in the original Windows acceptance.
+                sums = "".join(
+                    f"{hashlib.sha256(data).hexdigest()}  {name}\n"
+                    for name, data in sorted(files.items())
+                )
+                archive = root / (fault + ".zip")
+                with zipfile.ZipFile(archive, "w") as z:
+                    for name, data in files.items():
+                        z.writestr(name, data)
+                    z.writestr("SHA256SUMS", sums)
+                with (
+                    self.subTest(fault=fault),
+                    self.assertRaisesRegex(RuntimeError, "OpenBLAS"),
+                ):
+                    archive_metadata(archive, "windows")
 
     def test_all_three_same_original_archives(self):
         with tempfile.TemporaryDirectory() as d:

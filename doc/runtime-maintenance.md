@@ -13,14 +13,21 @@ scripts/runtime/
   config/
     active-profile.json
     profiles/4.2.1-runtime.2.json
+    profiles/4.2.1-runtime.3.json
     profiles/4.3.0.dev0-66c958b2-hip-experimental.1.json
     toolchains/cuda-13.2-cmake-4.3.2-v1.json
     toolchains/rocm-10.1-cmake-4.3.2-v1.json
     resources/runtime-assets-v1.json
   compat/colmap_4_2.py / colmap_4_3_dev_hip.py
   patches/series.json
+  patches/colmap-4.2.1-windows-vocab-index-v1.patch
+  patches/colmap-4.2.1-windows-vocab-index-v2.patch
+  patches/colmap-4.2.1-windows-vocab-index-v3.patch
+  patches/colmap-4.2.1-windows-vocab-index-v4.patch
   patches/openimageio-3.1.14.0-xmp-rational.patch
-  runtime.py / bundle.py / smoke.py / release.py / hip.py / hip_smoke.py
+  runtime.py / source_patch.py / bundle.py / smoke.py
+  vocab_smoke.py / vocab_blas.py
+  release.py / hip.py / hip_smoke.py
 ```
 
 `active-profile.json` 指定当前默认稳定配置。不同发布配置共存于 `main`，不为 HIP 实验版创建独立分支。
@@ -92,9 +99,73 @@ port-version 校验。补丁版本变化或不适用时构建失败，不自动�
 - 继续执行原来的 JPEG/PNG XMP 焦距、无效元数据、显式标定优先级以及全套运行包验收。
   仅在真实验收证明官方修复生效后，才可交付不带本地补丁的新运行包。旧补丁与旧配置仍保留。
 
-目前只有 OpenImageIO vcpkg port 修复机制；没有通用 COLMAP 算法源码补丁执行器。
 AMD HIP 支持直接使用官方开发提交中的现有实现，独立工具链、适配器和发布身份均保存在 `main`。
 不把 HIP 修改混进稳定版的源码、依赖缓存或 Release 标签。详见 [AMD 实验版](runtime-amd-experimental.md)。
+
+## Windows 词汇树建库候选
+
+`4.2.1-runtime.3` 仅供显式构建。手动构建可选该配置和 `windows`。本地在干净的脚本
+检出中设置 PowerShell 环境变量 `$env:COLMAP_RUNTIME_PROFILE = '4.2.1-runtime.3'`，
+随后按分发说明逐阶段执行 `runtime.py`，各阶段指定同一全新短目录，如
+`--platform windows --root E:/c3`。默认配置和发布工作流仍使用 `4.2.1-runtime.2`。
+
+该候选用独立的 `sourcePatchId` 选择 `colmap-4.2.1-windows-vocab-index-v4`。
+旧补丁与摘要仅供复核，构建配置拒绝回退。v1 并发调用未保护的单线程 OpenBLAS 时曾产生
+不同的词 ID。v2 增加工作区保护。v3 增加自动线程预算后，239 行和 320 行样本的
+FAISS 距离计算次数分别偏移 +276 和 −173。v4 在这些边界保留上游的切片方式。
+Windows 构建保留 `s` 中的干净上游检出，从提交
+`bd1fcf654d2dd8fefa1466999c190a246f83f4b9` 导出原始文件到独立目录 `a`。
+只允许对 `src/colmap/retrieval/visual_index.cc` 精确应用登记的差异。脚本校验补丁、
+原文件和结果文件的 SHA-256，并对全树的「相对 POSIX 路径到文件 SHA-256」规范 JSON
+计算摘要。配置后仅允许 CMake 按锁定内容生成额外的 `src/colmap/util/version.cc`，
+校验此文件时统一为 LF。Ninja 实际编译命令还须使用隔离源码和 OpenMP。
+状态、构建信息、COLMAP 组件和归档清单均记录 `sourcePatch`。Windows 验收还会检查
+`colmap.exe` 中 OpenBLAS 诊断字符串携带的补丁 ID，避免混入未打补丁的旧程序。
+该候选的 Linux 和 macOS 包记录 `null`。既有配置的有效锁和 OpenImageIO 依赖配方保持不变。
+
+配对器的 `IndexImages` 和 `vocab_tree_retriever` 共用 `VisualIndex::Add`。
+仅在建库时让 FAISS 在顶层并行搜索一张图的描述子。数据库读取、特征筛选、
+倒排索引写入、训练和查询沿用上游实现。
+
+默认 `-1` 在进程首次实际建库的非空图像上采样一次。可用逻辑核数取硬件并发数与
+`GetProcessAffinityMask` 置位数中的较小值，使用其 3/4 并向下取整。
+`GlobalMemoryStatusEx` 返回的可用物理内存和进程可提交余量取小，预留 1 GiB，
+剩余每 256 MiB 允许一个线程。自动目标取这两项、12 和进入 Add 时的
+`omp_get_max_threads()` 中的最小值，最低为 1。无效或失败的采样降至 1。
+这是一次性的资源估算，无法保证峰值内存。日志 `Vocab index auto target=`
+只记录首次目标与约束。显式正数仍使用原请求值。每张图分别按行数及 MSVC 的
+64 线程上限裁剪，首帧行数不影响后续图像。
+
+锁定的 FAISS 1.14.1 先划分 IVF 切片，再依据每片行数是否低于
+`faiss::distance_compute_blas_threshold` 选择量化计算路径。MSVC VCOMP 在上游
+单线程外层内保留进入时的最大线程数。若原切片数与目标切片数不同，且行数除以
+两者中较大的数小于该阈值，就走上游单线程外层路径，覆盖 19/20 行混合切片。
+两条路径均先校验 OpenBLAS，退出时恢复 OpenMP 设置。升级 FAISS、VCOMP 或
+OpenBLAS 时，用真实描述子在切换点两侧对照同参数上游，核对词 ID、距离比特、
+`ndis` 和索引字节。核实并行度应在运行中采样，末尾小帧可能使工作线程提前退出。
+
+仅 Windows 候选的 `x64-windows-release` triplet 在 `PORT=openblas` 时向
+`VCPKG_CMAKE_CONFIGURE_OPTIONS` 追加编译选项。OpenBLAS 0.3.33 固定使用
+`TARGET=GENERIC`，关闭内部并行与动态架构选择。启用 `USE_LOCKING=ON`
+让 OpenBLAS 在分配和释放工作区时加锁，矩阵乘法仍可并发执行。`USE_THREAD=OFF`
+保留单线程计算核，`NUM_THREADS=64` 固定工作区容量，避免容量随构建机核数变化。
+此数值不代表实测线程数。port 树摘要和完整选项进入 `dependencyRecipe.openblas`，
+从而隔离原来的依赖缓存和编译缓存。更新 vcpkg 时应同步复核 port 树、配置和补丁。
+
+依赖安装后即从实际加载的 DLL 读取配置。首次非空 Add 在创建并行线程前只读取一次
+`openblas_get_config()` 的共享缓冲区，核对完整配置（包括独立的 `USE_LOCKING`
+和 `SINGLE_THREADED`）、核型及线程状态。缺少保护时立即报错，保留原检索参数。
+遇到这一错误应检查构建所选的 triplet 和依赖缓存，禁止用旧包的 DLL 替换。
+
+Windows 候选的安装目录和解压包都要通过 CPU 验收。顺序匹配用两个建库线程验证闭环，
+`vocab_tree_retriever` 分别指定 1、2 和省略线程参数保存索引。验收环境设定
+`OMP_NUM_THREADS=1`，默认建库必须只报告一次目标 1，显式建库不得报告自动预算。
+两份验收记录中的 `vocabIndex["-1"].autoBudget` 都要通过预算复算。重载时检查
+已建库图像全部跳过，以相同的单线程查询比较三份索引字节与有序候选输出的 SHA-256。
+检查检索进程实际映射的
+`bin/openblas.dll`，将 DLL 摘要及实测属性记入 `vocabOpenBLAS`。发布校验要求
+归档内 DLL、构建信息和两份验收记录一致。离线单测不运行引擎，
+也不证明性能变化。完整构建和真实数据基准须另行验证。
 
 ## 复现、验证与发布
 

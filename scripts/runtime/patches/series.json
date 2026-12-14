@@ -1,6 +1,58 @@
 {
   "schemaVersion": 1,
   "patches": {
+    "colmap-4.2.1-windows-vocab-index-v4": {
+      "target": "colmap/source",
+      "upstreamCommit": "bd1fcf654d2dd8fefa1466999c190a246f83f4b9",
+      "platforms": ["windows"],
+      "patch": "patches/colmap-4.2.1-windows-vocab-index-v4.patch",
+      "patchSha256": "9c20d16963e0ea5a6ea4f31f39febb1acf2f3ca2432859b489ba884c809498fd",
+      "file": "src/colmap/retrieval/visual_index.cc",
+      "beforeSha256": "f957768c46480a8bfb0f10d3d9e7a871f9365a1452b77b385607c91d2543586f",
+      "afterSha256": "0f653bf5019489753de562d6387d9e3b7cfbf7d7fba61c529786a13e7c1db2c6",
+      "stagedTreeSha256": "4deb618bc250a601d54522f1e1a2cf1bff9f26499656bee0eee2c4ce943c1ca7",
+      "versionSha256": "7b90717128f842237a24fca4df50331bf41c5833d7d6f7614f60d0a964a94891",
+      "requiredChecks": ["vocab-index-parity"]
+    },
+    "colmap-4.2.1-windows-vocab-index-v3": {
+      "target": "colmap/source",
+      "upstreamCommit": "bd1fcf654d2dd8fefa1466999c190a246f83f4b9",
+      "platforms": ["windows"],
+      "patch": "patches/colmap-4.2.1-windows-vocab-index-v3.patch",
+      "patchSha256": "0d0304982065b7fc9152302f90e380353b5dfe60e9d7111e5de64df605958aee",
+      "file": "src/colmap/retrieval/visual_index.cc",
+      "beforeSha256": "f957768c46480a8bfb0f10d3d9e7a871f9365a1452b77b385607c91d2543586f",
+      "afterSha256": "095c63d17b314b37eb11725a937252d391f784b8bd9fa41e557062b66535b442",
+      "stagedTreeSha256": "5a1a31ef084340e36cb705aef15aab0f183f554d138a0e66348970ad87771aaf",
+      "versionSha256": "7b90717128f842237a24fca4df50331bf41c5833d7d6f7614f60d0a964a94891",
+      "requiredChecks": ["vocab-index-parity"]
+    },
+    "colmap-4.2.1-windows-vocab-index-v2": {
+      "target": "colmap/source",
+      "upstreamCommit": "bd1fcf654d2dd8fefa1466999c190a246f83f4b9",
+      "platforms": ["windows"],
+      "patch": "patches/colmap-4.2.1-windows-vocab-index-v2.patch",
+      "patchSha256": "e816fe1c20751bc5ebdc5962bd522142d482bdfb84e7787ee5731cd80afd64da",
+      "file": "src/colmap/retrieval/visual_index.cc",
+      "beforeSha256": "f957768c46480a8bfb0f10d3d9e7a871f9365a1452b77b385607c91d2543586f",
+      "afterSha256": "3a79b5806853c7d73f7713a80dcb0e826a1a4abfcc84b4574cca7dbf2c2102ce",
+      "stagedTreeSha256": "dba4d1799a02e646e4c7b6195dffcb50f8f6b8c95debdc5db7b61279a15e214b",
+      "versionSha256": "7b90717128f842237a24fca4df50331bf41c5833d7d6f7614f60d0a964a94891",
+      "requiredChecks": ["vocab-index-parity"]
+    },
+    "colmap-4.2.1-windows-vocab-index-v1": {
+      "target": "colmap/source",
+      "upstreamCommit": "bd1fcf654d2dd8fefa1466999c190a246f83f4b9",
+      "platforms": ["windows"],
+      "patch": "patches/colmap-4.2.1-windows-vocab-index-v1.patch",
+      "patchSha256": "0b0427d646642e0f12625b12ba049dea55f7a98328a32be1dc3d64ca5d7930fa",
+      "file": "src/colmap/retrieval/visual_index.cc",
+      "beforeSha256": "f957768c46480a8bfb0f10d3d9e7a871f9365a1452b77b385607c91d2543586f",
+      "afterSha256": "b50b5c311dcd63651b8a7cdf06d1fa53dfd69a7ec72b844a58d2b5c09806c99c",
+      "stagedTreeSha256": "4fc99d5f40b01c7b3c54ab0322d103595ba2459bb3c640028646b6cd0a7e2eb2",
+      "versionSha256": "7b90717128f842237a24fca4df50331bf41c5833d7d6f7614f60d0a964a94891",
+      "requiredChecks": ["vocab-index-parity"]
+    },
     "oiio-xmp-rational-3.1.14.0-p2": {
       "target": "vcpkg/openimageio",
       "vcpkgCommit": "127402f1c75bb3d5ff6bce04b285faa4930a5aca",

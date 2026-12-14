@@ -130,7 +130,7 @@ def mask_options(mask_path):
     return ["--ImageReader.mask_path", mask_path]
 
 
-def offline_loop_options(vocabulary):
+def offline_loop_options(vocabulary, *, num_threads=1):
     return [
         *cpu_matching_options(),
         "--SequentialMatching.overlap",
@@ -148,7 +148,7 @@ def offline_loop_options(vocabulary):
         "--SequentialMatching.loop_detection_max_num_features",
         "1500",
         "--SequentialMatching.num_threads",
-        "1",
+        str(num_threads),
         "--SequentialMatching.vocab_tree_path",
         vocabulary,
     ]

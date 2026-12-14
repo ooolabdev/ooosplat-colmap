@@ -14,6 +14,8 @@ import time
 from pathlib import Path
 
 import hip
+import source_patch
+import vocab_blas
 from common import (
     ADAPTER,
     HERE,
@@ -193,6 +195,10 @@ class Build:
         self.backend = PROFILE.backend(platform)
         self.root = Path(root).resolve()
         self.source = self.root / "s"
+        self.source_patch = PROFILE.source_patch(platform)
+        self.cmake_source = (
+            self.root / "a" if self.source_patch else self.source
+        )
         self.build = self.root / "b"
         self.temp = self.root / "t"
         self.logs = self.root / "logs"
@@ -274,6 +280,15 @@ class Build:
 
     def check_profile_identity(self):
         PROFILE.check_identity(self.state)
+        if "sourcePatch" in PROFILE.lock:
+            require(self.state["platform"] == self.platform, "Wrong platform")
+        if self.source_patch:
+            self.check_upstream()
+            source_patch.check_stage(
+                self.cmake_source,
+                self.source_patch,
+                configured=self.state.get("configurePassed", False),
+            )
         require(
             self.profile_snapshot.is_file()
             and self.profile_snapshot.read_bytes() == PROFILE.snapshot_bytes(),
@@ -359,7 +374,7 @@ class Build:
             )
         self.state = {
             "schemaVersion": 1,
-            **PROFILE.identity(),
+            **PROFILE.identity(self.platform),
             "vcpkgRegistryBaseline": PROFILE.vcpkg_registry_baseline,
             "platform": self.platform,
             "architecture": PLATFORMS[self.platform],
@@ -479,6 +494,9 @@ class Build:
         )
         ADAPTER.verify_source_version(self.source, LOCK)
         PROFILE.verify_source_registry(self.source)
+        if self.source_patch:
+            self.check_upstream()
+            source_patch.stage_source(self.source, self.cmake_source, PROFILE)
         if self.backend == "hip":
             self.state["gpuBackend"] = self.backend
             hip.prepare_sdk(self)
@@ -590,22 +608,32 @@ class Build:
         self.state["toolchain"] = identity
         return identity
 
-    def preflight(self):
+    def check_upstream(self):
         require(
             git(self.source, "rev-parse", "HEAD") == LOCK["upstreamCommit"],
             "Upstream identity changed",
         )
         require(
             not git(
-                self.source, "status", "--porcelain", "--untracked-files=no"
+                self.source,
+                "status",
+                "--porcelain",
+                "--untracked-files=all"
+                if self.source_patch
+                else "--untracked-files=no",
             ),
             "Modified upstream source",
         )
+
+    def preflight(self):
+        self.check_upstream()
         ADAPTER.verify_source_version(self.source, LOCK)
         PROFILE.verify_source_registry(self.source)
         identity = self.compiler_identity()
         suffix = ".obj" if self.platform == "windows" else ".o"
         predicted = list(self.source.rglob("*"))
+        if self.source_patch:
+            predicted.extend(self.cmake_source.rglob("*"))
         if self.backend == "hip":
             kernels = list(self.source.rglob("ProgramCU.cu"))
             require(len(kernels) == 1, "Missing locked HIP SIFT kernel")
@@ -775,7 +803,7 @@ class Build:
             "defaultFeatures": False,
             "features": ["cuda"] if self.backend == "cuda" else [],
             "forceLockedCMakeAndNinja": True,
-            **PROFILE.dependency_identity(),
+            **PROFILE.dependency_identity(self.platform),
             "macosDependencies": LOCK["macosDependencies"]
             if self.platform == "macos"
             else None,
@@ -924,6 +952,18 @@ class Build:
             version, visual_studio = windows_vcpkg_toolset(sdk)
             content += f'\nset(VCPKG_PLATFORM_TOOLSET v143)\nset(VCPKG_PLATFORM_TOOLSET_VERSION "{version}")\n'
             content += f'set(VCPKG_VISUAL_STUDIO_PATH "{visual_studio}")\n'
+            if self.source_patch:
+                require(
+                    self.state["dependencyRecipe"].get("openblas")
+                    == vocab_blas.recipe()
+                    and git(vcpkg, "rev-parse", "HEAD:ports/openblas")
+                    == vocab_blas.PORT_TREE
+                    and not git(
+                        vcpkg, "status", "--porcelain", "--", "ports/openblas"
+                    ),
+                    "OpenBLAS port or configuration changed after preflight",
+                )
+                content += vocab_blas.triplet_options()
         elif self.platform == "linux":
             chain = triplets / "host.cmake"
             chain.write_text(linux_chainload_toolchain(vcpkg))
@@ -992,6 +1032,10 @@ class Build:
             status, self.triplet
         )
         self.state["openImageIOPatch"] = oiio_patch_identity(self.platform)
+        if self.source_patch:
+            self.state["vocabOpenBLAS"] = vocab_blas.probe(
+                self.root / "i" / self.triplet / "bin/openblas.dll"
+            )
         inventory = {
             "vcpkg": status,
             # The exact source/ABI/compiler identify OpenMP for object-cache
@@ -1113,8 +1157,17 @@ class Build:
                 flags += hip.windows_openmp_flags(self)
                 flags += hip.windows_poselib_flags(self)
                 flags += hip.windows_faiss_flags(self)
+        if self.source_patch:
+            # The isolated export has no .git. Use the same upstream identity
+            # as GenerateVersionDefinitions.cmake would in a clean checkout.
+            flags += [
+                "-DGIT_COMMIT_ID:STRING=" + LOCK["upstreamCommit"][:7],
+                "-DGIT_COMMIT_DATE:STRING="
+                + git(self.source, "log", "-1", "--format=%ad", "--date=short"),
+            ]
         self.execute(
-            [cmake, "-S", self.source, "-B", self.build, *flags], "configure"
+            [cmake, "-S", self.cmake_source, "-B", self.build, *flags],
+            "configure",
         )
         self.check_configuration()
         self.state["configurePassed"] = True
@@ -1290,6 +1343,18 @@ class Build:
             )
         }
         link_commands = final_link_command(actual, self.platform)
+        if self.source_patch:
+            vocab_blas.check_metadata(
+                self.state, sha256(oiio_prefix / "bin/openblas.dll")
+            )
+            source_patch.check_configuration(
+                self.cmake_source,
+                self.source_patch,
+                parsed,
+                compilations,
+                link_commands,
+                oiio_prefix,
+            )
         (self.logs / "actual-link-command.log").write_text(
             link_commands + "\n", encoding="utf8"
         )

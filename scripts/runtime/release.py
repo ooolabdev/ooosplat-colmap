@@ -13,6 +13,8 @@ import zipfile
 from pathlib import Path
 
 import hip
+import vocab_blas
+import vocab_smoke
 from common import (
     LOCK,
     PLATFORMS,
@@ -123,10 +125,15 @@ def check_archive_checksums(container, files):
                 and lengths.get(name) == entry["bytes"],
                 f"Release archive lacks locked HIP runtime support data: {name}",
             )
+    return hashes
 
 
-def archive_metadata(archive):
-    if zipfile.is_zipfile(archive):
+def archive_metadata(archive, platform):
+    require(
+        zipfile.is_zipfile(archive) == (platform == "windows"),
+        "Archive contents do not match the declared platform",
+    )
+    if platform == "windows":
         with zipfile.ZipFile(archive) as container:
             names = container.namelist()
             for entry in container.infolist():
@@ -135,7 +142,7 @@ def archive_metadata(archive):
                     (entry.external_attr >> 16) & 0o170000 != 0o120000,
                     "ZIP contains a symlink",
                 )
-            check_archive_checksums(
+            hashes = check_archive_checksums(
                 container,
                 [i.filename for i in container.infolist() if not i.is_dir()],
             )
@@ -145,8 +152,19 @@ def archive_metadata(archive):
                 "Wrong ZIP layout",
             )
             data = container.read("BUILD-INFO.json")
+            if patch := PROFILE.source_patch("windows"):
+                with container.open("bin/colmap.exe") as stream:
+                    vocab_smoke.check_executable(stream, patch)
+                require(
+                    [n for n in hashes if n.casefold() == "bin/openblas.dll"]
+                    == ["bin/openblas.dll"],
+                    "Missing or ambiguous OpenBLAS DLL",
+                )
+                vocab_blas.check_metadata(
+                    json.loads(data), hashes["bin/openblas.dll"]
+                )
     else:
-        with tarfile.open(archive) as container:
+        with tarfile.open(archive, "r:xz") as container:
             members = container.getmembers()
             for member in members:
                 safe_member(member.name)
@@ -228,7 +246,7 @@ def validate_manifests(
             archive.stat().st_size == data["compressedBytes"],
             "Archive size mismatch",
         )
-        info, info_hash = archive_metadata(archive)
+        info, info_hash = archive_metadata(archive, platform)
         require(
             info_hash == data["buildInfoSha256"], "BUILD-INFO identity mismatch"
         )
@@ -236,7 +254,7 @@ def validate_manifests(
         # New archives must carry the same exact resolved profile in both places.
         has_profile = PROFILE.has_identity(info) or PROFILE.has_identity(data)
         profile_modes.add(has_profile)
-        if has_profile:
+        if has_profile or "sourcePatch" in LOCK:
             PROFILE.check_identity(info)
             PROFILE.check_identity(data)
         if PROFILE.experimental:
@@ -272,6 +290,10 @@ def validate_manifests(
         )
         check_oiio_provenance(info, platform)
         check_focal_report(info["cpuValidation"].get("xmpFocalLength", {}))
+        for report in (data["validation"], info["cpuValidation"]):
+            vocab_smoke.check_report(report, PROFILE.source_patch(platform))
+            if PROFILE.source_patch(platform):
+                vocab_blas.check_report(info, report)
         for key in LOCK["disabledFeatures"]:
             require(
                 info["features"].get(key) is False,

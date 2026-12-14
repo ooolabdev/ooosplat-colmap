@@ -13,6 +13,8 @@ from contextlib import contextmanager, suppress
 from pathlib import Path
 
 import hip
+import vocab_blas
+import vocab_smoke
 from common import (
     ADAPTER,
     LOCK,
@@ -177,7 +179,7 @@ def inspect_package(root, platform):
         info["runtimeRevision"] == LOCK["runtimeRevision"],
         "Wrong runtime revision",
     )
-    if PROFILE.has_identity(info):
+    if PROFILE.has_identity(info) or "sourcePatch" in LOCK:
         PROFILE.check_identity(info)
     if PROFILE.experimental:
         PROFILE.check_identity(info)
@@ -214,6 +216,29 @@ def inspect_package(root, platform):
         "Wrong GPU architectures",
     )
     components = read_json(root / "BUNDLED-COMPONENTS.json")
+    if "sourcePatch" in LOCK:
+        colmap = [c for c in components["components"] if c["name"] == "COLMAP"]
+        require(
+            len(colmap) == 1
+            and colmap[0].get("source") == LOCK["upstreamCommit"]
+            and "sourcePatch" in colmap[0]
+            and colmap[0]["sourcePatch"] == info["sourcePatch"],
+            "Wrong COLMAP component provenance",
+        )
+        if patch := PROFILE.source_patch(platform):
+            with (root / "bin/colmap.exe").open("rb") as stream:
+                vocab_smoke.check_executable(stream, patch)
+            blas = [
+                c for c in components["components"] if c["name"] == "openblas"
+            ]
+            require(
+                len(blas) == 1
+                and blas[0].get("version") == vocab_blas.recipe()["version"]
+                and blas[0].get("source") == LOCK["vcpkgCommit"]
+                and "bin/openblas.dll" in blas[0].get("runtimeFiles", []),
+                "Wrong OpenBLAS component provenance",
+            )
+            vocab_blas.check_metadata(info, sha256(root / "bin/openblas.dll"))
     oiio = [c for c in components["components"] if c["name"] == "openimageio"]
     require(len(oiio) == 1, "Missing OpenImageIO component provenance")
     check_oiio_provenance(oiio[0], platform)
@@ -475,6 +500,7 @@ def local_verify(root, work, platform, external_runtime=None):
     exe = root / "bin" / ("colmap.exe" if platform == "windows" else "colmap")
     calls = []
     loaded = set()
+    retriever_modules = set()
 
     def cli(command, *args):
         text, mapped = execute(
@@ -491,6 +517,8 @@ def local_verify(root, work, platform, external_runtime=None):
                 "Runtime loaded a Homebrew library",
             )
             mapped = re.findall(r"dyld\[\d+\]:.*? (/.*)$", text, re.M)
+        if command == "vocab_tree_retriever":
+            retriever_modules.update(mapped)
         loaded.update(mapped)
         calls.append(command)
         return text
@@ -539,11 +567,15 @@ def local_verify(root, work, platform, external_runtime=None):
     # check; at least one non-adjacent verified pair must come from retrieval.
     loop_database = work / "offline loops.db"
     shutil.copy2(database, loop_database)
+    source_patch = PROFILE.source_patch(platform)
+    vocabulary = root / LOCK["offlineVocabulary"]["path"]
     loop_text = cli(
         "sequential_matcher",
         "--database_path",
         loop_database,
-        *ADAPTER.offline_loop_options(root / LOCK["offlineVocabulary"]["path"]),
+        *ADAPTER.offline_loop_options(
+            vocabulary, num_threads=2 if source_patch else 1
+        ),
     )
     ADAPTER.check_loop_retrieval(loop_text)
     loop_pairs = check_loop_matches(loop_database)
@@ -640,6 +672,16 @@ def local_verify(root, work, platform, external_runtime=None):
             "verifiedLoopPairs": loop_pairs,
         },
     }
+    if source_patch:
+        report["vocabIndex"] = vocab_smoke.verify_indexes(
+            cli, work, database, vocabulary
+        )
+        report["checks"].append(vocab_smoke.CHECK)
+        vocab_blas.check_loaded(root, retriever_modules)
+        report["loadedFiles"] = sorted(loaded)
+        report["vocabOpenBLAS"] = vocab_blas.probe(root / "bin/openblas.dll")
+        report["checks"].append(vocab_blas.CHECK)
+        vocab_blas.check_report(info, report)
     if PROFILE.experimental:
         report["environment"]["hipVisibleDevices"] = ""
         if external_runtime is not None:
@@ -820,6 +862,7 @@ def verify(build, root):
     )
     require(report.get("passed") is True, "CPU runtime acceptance did not pass")
     check_focal_report(report.get("xmpFocalLength", {}))
+    vocab_smoke.check_report(report, PROFILE.source_patch(build.platform))
     if index == "stage":
         info = read_json(Path(root) / "BUILD-INFO.json")
         info["cpuValidation"] = report

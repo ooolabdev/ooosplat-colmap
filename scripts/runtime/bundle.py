@@ -11,6 +11,8 @@ import zipfile
 from pathlib import Path
 
 import hip
+import vocab_blas
+import vocab_smoke
 from common import (
     ADAPTER,
     HERE,
@@ -557,6 +559,10 @@ def collect(build):
         LOCK["colmapVersion"],
         LOCK["upstreamCommit"],
     )
+    if "sourcePatch" in LOCK:
+        collector.components["COLMAP"]["sourcePatch"] = build.state[
+            "sourcePatch"
+        ]
     for component in ("VLFeat", "SiftGPU", "PoissonRecon", "Symforce-Caspar"):
         if (component == "SiftGPU" and backend == "cpu") or (
             component == "Symforce-Caspar" and backend != "cuda"
@@ -947,9 +953,15 @@ def package(build):
     check_focal_report(report.get("xmpFocalLength", {}))
     unpacked_info = read_json(unpacked / "BUILD-INFO.json")
     PROFILE.check_identity(unpacked_info)
+    for validation in (report, unpacked_info.get("cpuValidation", {})):
+        vocab_smoke.check_report(
+            validation, PROFILE.source_patch(build.platform)
+        )
+        if PROFILE.source_patch(build.platform):
+            vocab_blas.check_report(unpacked_info, validation)
     manifest = {
         "schemaVersion": 1,
-        **PROFILE.identity(),
+        **PROFILE.identity(build.platform),
         "verified": True,
         "archive": archive.name,
         "sha256": sha256(archive),
