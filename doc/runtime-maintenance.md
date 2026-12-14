@@ -18,6 +18,7 @@ scripts/runtime/
     toolchains/cuda-13.2-cmake-4.3.2-v1.json
     toolchains/rocm-10.1-cmake-4.3.2-v1.json
     resources/runtime-assets-v1.json
+    resources/Visual-C-Runtime-2015-2022-License-1.docx
   compat/colmap_4_2.py / colmap_4_3_dev_hip.py
   patches/series.json
   patches/colmap-4.2.1-windows-vocab-index-v1.patch
@@ -37,6 +38,11 @@ scripts/runtime/
 锁定的 OpenImageIO 基础 port 和启用的补丁 ID，并引用工具链与资源配置。
 工具链配置包含全部官方下载地址与摘要、CUDA 组件及架构、编译工具版本、vcpkg
 工具提交、macOS 的部署目标与 OpenMP 源码锁；资源配置包含离线词汇树和 MSVC 许可证。
+
+Windows 构建从 `scripts/runtime/config/resources/` 读取已锁定的 MSVC 许可证原件。
+微软原下载地址保留在资源锁和组件清单中，用于追溯来源。环境准备和依赖收集都会校验
+文件大小与 SHA-256，安装目录和重新解压后的验收还会核对 `licenses/MSVC/` 中的副本。
+更新许可证时请将经核实的新原件和新资源锁一起纳入版本管理，保留旧配置引用的原件。
 
 配置由 `config.py` 统一解析为原有脚本所用的有效 `LOCK`，不再同时维护旧的单体
 `toolchain-lock.json`。当前 4.2.1-runtime.2 的有效锁内容完全沿用重构前的值。

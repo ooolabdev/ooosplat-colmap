@@ -20,6 +20,7 @@ from common import (
     PLATFORMS,
     PROFILE,
     check_vocabulary,
+    checked_msvc_license,
     checksum_lines,
     download,
     extract,
@@ -221,6 +222,24 @@ class Collector:
             "licenseFiles": copied,
             "runtimeFiles": [],
         }
+
+    def collect_msvc_license(self, version):
+        entry = LOCK["msvcRuntimeLicense"]
+        document = checked_msvc_license()
+        self.license(
+            "MSVC",
+            [document],
+            version,
+            {
+                "license": entry["directoryUrl"],
+                "document": entry["url"],
+                "repositoryPath": document.relative_to(
+                    HERE.parent.parent
+                ).as_posix(),
+                "sha256": entry["sha256"],
+                "redistributable": "Microsoft Visual Studio redistributable CRT",
+            },
+        )
 
     def owner(self, path):
         path = path.resolve()
@@ -664,25 +683,7 @@ def collect(build):
                 collector.copy(p)
     if build.platform == "windows":
         redist = Path(os.environ["VCToolsRedistDir"])
-        runtime_license = download(
-            LOCK["msvcRuntimeLicense"], build.root / "downloads"
-        )
-        require(
-            runtime_license.stat().st_size
-            == LOCK["msvcRuntimeLicense"]["bytes"],
-            "MSVC runtime license size mismatch",
-        )
-        collector.license(
-            "MSVC",
-            [runtime_license],
-            os.environ["VCToolsVersion"],
-            {
-                "license": LOCK["msvcRuntimeLicense"]["directoryUrl"],
-                "document": LOCK["msvcRuntimeLicense"]["url"],
-                "sha256": LOCK["msvcRuntimeLicense"]["sha256"],
-                "redistributable": "Microsoft Visual Studio redistributable CRT",
-            },
-        )
+        collector.collect_msvc_license(os.environ["VCToolsVersion"])
         for p in redist.glob("x64/Microsoft.VC*.*/*.dll"):
             if p.parent.name.endswith((".CRT", ".OpenMP")):
                 collector.copy(p)

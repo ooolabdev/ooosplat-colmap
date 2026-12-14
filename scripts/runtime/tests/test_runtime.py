@@ -37,6 +37,7 @@ from common import (
     check_cuda_commands,
     check_paths,
     check_vocabulary,
+    checked_msvc_license,
     checksum_lines,
     compatible_key,
     extract,
@@ -65,6 +66,7 @@ from runtime import (
 from smoke import (
     check_loop_matches,
     check_mask,
+    check_msvc_component,
     create_model,
     images,
     inspect_package,
@@ -288,6 +290,66 @@ class CacheAndArchiveTests(unittest.TestCase):
             "f1e3d56ceb2ad68aae0711b910375009e651ac5530fa0760f0dea6e81e54fae1",
         )
         self.assertEqual(license_entry["bytes"], 39644)
+        self.assertEqual(
+            sha256(checked_msvc_license()), license_entry["sha256"]
+        )
+
+    def test_msvc_license_collection_and_zip_verification_are_offline(self):
+        with (
+            tempfile.TemporaryDirectory() as d,
+            patch(
+                "urllib.request.urlopen", side_effect=AssertionError("network")
+            ),
+        ):
+            build = Build("windows", d)
+            collector = Collector(build)
+            collector.collect_msvc_license("14.44.35207")
+            record = collector.components["MSVC"]
+            source = record["source"]
+            self.assertEqual(
+                HERE.parent.parent / source["repositoryPath"],
+                checked_msvc_license(),
+            )
+            check_msvc_component(build.stage, [record])
+            (name,) = record["licenseFiles"]
+            archive = build.root / "test.zip"
+            with zipfile.ZipFile(archive, "w") as z:
+                z.write(build.stage / name, name)
+            unpacked = build.root / "unpacked"
+            extract(archive, unpacked)
+            check_msvc_component(unpacked, [record])
+            for components in (
+                [],
+                [record, record],
+                [{**record, "source": {}}],
+            ):
+                with self.assertRaisesRegex(RuntimeError, "license record"):
+                    check_msvc_component(unpacked, components)
+            path = unpacked / name
+            for data in (b"truncated", bytes(path.stat().st_size)):
+                path.write_bytes(data)
+                with self.assertRaisesRegex(RuntimeError, "SHA-256 mismatch"):
+                    check_msvc_component(unpacked, [record])
+
+    def test_missing_msvc_license_stops_before_tool_download(self):
+        with (
+            tempfile.TemporaryDirectory() as d,
+            patch("runtime.host.system", return_value="Windows"),
+            patch("runtime.host.machine", return_value="AMD64"),
+            patch("runtime.git", return_value=""),
+            patch("common.HERE", Path(d)),
+            patch("runtime.download") as download,
+        ):
+            build = Build("windows", d)
+            with self.assertRaisesRegex(
+                RuntimeError, "Missing MSVC runtime license"
+            ):
+                build.prepare()
+            download.assert_not_called()
+            with self.assertRaisesRegex(
+                RuntimeError, "Missing MSVC runtime license"
+            ):
+                Collector(build).collect_msvc_license("14.44.35207")
 
     def test_compatible_family_changes_only_for_real_inputs(self):
         a = compatible_key(

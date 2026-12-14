@@ -51,6 +51,23 @@ def sha256(path):
     return checksum.hexdigest()
 
 
+def checked_msvc_license(path=None):
+    """Use the original Microsoft URL for provenance only. It can disappear."""
+    entry = LOCK["msvcRuntimeLicense"]
+    if path is None:
+        path = HERE / "config/resources" / entry["url"].rsplit("/", 1)[-1]
+    require(
+        path.is_file() and not path.is_symlink(),
+        f"Missing MSVC runtime license: {path}",
+    )
+    require(
+        path.stat().st_size == entry["bytes"]
+        and sha256(path) == entry["sha256"],
+        f"MSVC runtime license size or SHA-256 mismatch: {path}",
+    )
+    return path
+
+
 def digest(data):
     return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
 

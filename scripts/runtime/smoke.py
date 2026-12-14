@@ -20,6 +20,7 @@ from common import (
     LOCK,
     PROFILE,
     check_vocabulary,
+    checked_msvc_license,
     read_json,
     require,
     run,
@@ -160,6 +161,21 @@ def sanitized_env(platform):
     return env
 
 
+def check_msvc_component(root, components):
+    entry = LOCK["msvcRuntimeLicense"]
+    records = [c for c in components if c["name"] == "MSVC"]
+    name = "licenses/MSVC/0-" + entry["url"].rsplit("/", 1)[-1]
+    require(
+        len(records) == 1
+        and records[0].get("licenseFiles") == [name]
+        and isinstance(records[0].get("source"), dict)
+        and records[0]["source"].get("document") == entry["url"]
+        and records[0]["source"].get("sha256") == entry["sha256"],
+        "Missing or inconsistent MSVC runtime license record",
+    )
+    checked_msvc_license(root / name)
+
+
 def inspect_package(root, platform):
     from bundle import DRIVERS, LINUX_SYSTEM, pe_imports, runtime_type
 
@@ -216,6 +232,8 @@ def inspect_package(root, platform):
         "Wrong GPU architectures",
     )
     components = read_json(root / "BUNDLED-COMPONENTS.json")
+    if platform == "windows":
+        check_msvc_component(root, components["components"])
     if "sourcePatch" in LOCK:
         colmap = [c for c in components["components"] if c["name"] == "COLMAP"]
         require(

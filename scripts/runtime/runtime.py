@@ -27,6 +27,7 @@ from common import (
     check_cuda,
     check_cuda_commands,
     check_paths,
+    checked_msvc_license,
     compatible_key,
     digest,
     download,
@@ -339,6 +340,8 @@ class Build:
             not git(HERE.parent.parent, "status", "--porcelain"),
             "Build-script checkout must be clean to identify its actual commit",
         )
+        if self.platform == "windows":
+            checked_msvc_license()
         for directory in (
             self.temp,
             self.logs,
