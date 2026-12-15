@@ -11,6 +11,9 @@ import zipfile
 from pathlib import Path
 
 import hip
+import vocab_blas
+import vocab_smoke
+import vocab_unix
 from common import (
     ADAPTER,
     HERE,
@@ -18,6 +21,7 @@ from common import (
     PLATFORMS,
     PROFILE,
     check_vocabulary,
+    checked_msvc_license,
     checksum_lines,
     download,
     extract,
@@ -219,6 +223,24 @@ class Collector:
             "licenseFiles": copied,
             "runtimeFiles": [],
         }
+
+    def collect_msvc_license(self, version):
+        entry = LOCK["msvcRuntimeLicense"]
+        document = checked_msvc_license()
+        self.license(
+            "MSVC",
+            [document],
+            version,
+            {
+                "license": entry["directoryUrl"],
+                "document": entry["url"],
+                "repositoryPath": document.relative_to(
+                    HERE.parent.parent
+                ).as_posix(),
+                "sha256": entry["sha256"],
+                "redistributable": "Microsoft Visual Studio redistributable CRT",
+            },
+        )
 
     def owner(self, path):
         path = path.resolve()
@@ -557,6 +579,10 @@ def collect(build):
         LOCK["colmapVersion"],
         LOCK["upstreamCommit"],
     )
+    if "sourcePatch" in LOCK:
+        collector.components["COLMAP"]["sourcePatch"] = build.state[
+            "sourcePatch"
+        ]
     for component in ("VLFeat", "SiftGPU", "PoissonRecon", "Symforce-Caspar"):
         if (component == "SiftGPU" and backend == "cpu") or (
             component == "Symforce-Caspar" and backend != "cuda"
@@ -658,25 +684,7 @@ def collect(build):
                 collector.copy(p)
     if build.platform == "windows":
         redist = Path(os.environ["VCToolsRedistDir"])
-        runtime_license = download(
-            LOCK["msvcRuntimeLicense"], build.root / "downloads"
-        )
-        require(
-            runtime_license.stat().st_size
-            == LOCK["msvcRuntimeLicense"]["bytes"],
-            "MSVC runtime license size mismatch",
-        )
-        collector.license(
-            "MSVC",
-            [runtime_license],
-            os.environ["VCToolsVersion"],
-            {
-                "license": LOCK["msvcRuntimeLicense"]["directoryUrl"],
-                "document": LOCK["msvcRuntimeLicense"]["url"],
-                "sha256": LOCK["msvcRuntimeLicense"]["sha256"],
-                "redistributable": "Microsoft Visual Studio redistributable CRT",
-            },
-        )
+        collector.collect_msvc_license(os.environ["VCToolsVersion"])
         for p in redist.glob("x64/Microsoft.VC*.*/*.dll"):
             if p.parent.name.endswith((".CRT", ".OpenMP")):
                 collector.copy(p)
@@ -790,6 +798,9 @@ def collect(build):
                 "External system graphics driver selected by GLVND; not a Toolkit stub"
             )
     from smoke import create_model
+
+    if build.platform != "windows" and PROFILE.source_patch(build.platform):
+        vocab_unix.audit_executable(build)
 
     vocabulary = download(LOCK["offlineVocabulary"], build.root / "downloads")
     destination = build.stage / LOCK["offlineVocabulary"]["path"]
@@ -947,9 +958,17 @@ def package(build):
     check_focal_report(report.get("xmpFocalLength", {}))
     unpacked_info = read_json(unpacked / "BUILD-INFO.json")
     PROFILE.check_identity(unpacked_info)
+    for validation in (report, unpacked_info.get("cpuValidation", {})):
+        vocab_smoke.check_report(
+            validation, PROFILE.source_patch(build.platform)
+        )
+        if build.platform == "windows" and PROFILE.source_patch(build.platform):
+            vocab_blas.check_report(unpacked_info, validation)
+    if build.platform != "windows" and PROFILE.source_patch(build.platform):
+        vocab_unix.check_roundtrip(unpacked_info, report)
     manifest = {
         "schemaVersion": 1,
-        **PROFILE.identity(),
+        **PROFILE.identity(build.platform),
         "verified": True,
         "archive": archive.name,
         "sha256": sha256(archive),

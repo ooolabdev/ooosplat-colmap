@@ -5,10 +5,12 @@
 独立的 [HIP 实验配置](runtime-amd-experimental.md)，不要将实验包视为正式版替换。
 
 本 fork 维护构建、验证与分发流程。上游算法源码和 Caspar 生成文件保持原样。
-COLMAP 上游版本仍为 `4.2.1`；当前待构建的打包修订版本为 `runtime.2`，
-包含 [OpenImageIO XMP 分数焦距修复](runtime-focal-fix.md)。`runtime.2` 尚未完成真实三平台编译与解压验收。
-已经发布的 [runtime.1](https://github.com/ooolabdev/ooosplat-colmap/releases/tag/colmap-4.2.1-runtime.1)
-保持不变。新版本发布标签为 `colmap-4.2.1-runtime.2`；修订运行包时新建对应 `runtimeRevision` 的发布配置，
+COLMAP 上游版本为 `4.2.1`。默认配置仍为已发布的
+[runtime.2](https://github.com/ooolabdev/ooosplat-colmap/releases/tag/colmap-4.2.1-runtime.2)，
+包含 [OpenImageIO XMP 分数焦距修复](runtime-focal-fix.md)。
+运行包相关改动进入 `main` 后自动构建 `4.2.1-runtime.3`
+[三平台词汇树建库候选](runtime-maintenance.md#三平台词汇树建库候选)，也可手动构建。
+候选仅在独立上游导出目录对建库调度应用登记补丁，正式下载以公开 Release 为准。
 上游版本与运行时修订号分别管理，禁止覆盖已有标签或资产。
 
 ## 下载与解压
@@ -166,16 +168,16 @@ VOCAB="$PWD/colmap-runtime/lib/colmap/vocab_tree_faiss_flickr100K_words256K.bin"
 未使用模型/词汇树）；保留未知用途运行库。运行包不含 NVIDIA 驱动、Toolkit stubs、
 Brush、FFmpeg 可执行文件或 OOOSplat。
 
-## 维护者首次执行
+## 维护者构建和发布
 
-提交、推送、远程触发和发布都需要维护者明确授权，本次实施没有执行这些操作。
-授权提交并推送后：
-
-1. 在此 fork 启用 Actions，进入 **COLMAP runtime build**，手动选择 `platform=all`。
+1. 在 **COLMAP runtime build** 查看 `main` 的[自动构建](runtime-maintenance.md#构建与发布入口)。
+   如需手动构建，选择 `profile=4.2.1-runtime.3` 和 `platform=all`。目标标签为
+   `colmap-4.2.1-runtime.3`。此前 Windows 单平台构建不能用于三平台发布。
 2. 三平台独立执行，`fail-fast=false`。检查各阶段日志以及可用包 Artifact，保留 30 天。
    失败只上传 `diagnostics-*`，不交付可用包；打包后重新解压并再次验收。
 3. 记录同一成功 run ID、attempt 和脚本提交。进入 **COLMAP runtime release**，
-   输入该 run、attempt、修订号，保持 `publish=false`，得到分发索引与发行说明预览。
+   选择与构建一致的 `profile`，输入该 run、attempt、修订号，保持 `publish=false`，
+   得到分发索引与发行说明预览。不可用单平台重跑结果替换另一轮的归档。
 4. 审核三平台原始归档及 GPU 未验证说明，获得单独发布授权后再以 `publish=true` 触发。
    发布复用原始归档，既不编译也不重打包。三平台身份、修订号或哈希不一致即拒绝。
 
@@ -184,8 +186,8 @@ Release 有独立并发锁。发布先原子创建新标签，再创建带原始
 调查，不自动补写旧版本。处理残留需要另行授权；也可增加修订号后重新完整构建。
 在 Artifact 30 天有效期内完成发布，过期需重新构建完整三平台。
 
-原有继承的 Windows/Linux/macOS/Docker/pycolmap 完整构建入口改为手动；
-普通 push/PR 只运行轻量 runtime 脚本测试及 Python 静态检查。
+原有继承的 Windows/Linux/macOS/Docker/pycolmap 完整构建入口仍为手动；
+本仓的三平台运行包构建不会触发这些入口。
 
 ## 从源码复现
 

@@ -12,7 +12,11 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
+import build_route
 import hip
+import vocab_blas
+import vocab_smoke
+import vocab_unix
 from common import (
     LOCK,
     PLATFORMS,
@@ -123,10 +127,15 @@ def check_archive_checksums(container, files):
                 and lengths.get(name) == entry["bytes"],
                 f"Release archive lacks locked HIP runtime support data: {name}",
             )
+    return hashes
 
 
-def archive_metadata(archive):
-    if zipfile.is_zipfile(archive):
+def archive_metadata(archive, platform):
+    require(
+        zipfile.is_zipfile(archive) == (platform == "windows"),
+        "Archive contents do not match the declared platform",
+    )
+    if platform == "windows":
         with zipfile.ZipFile(archive) as container:
             names = container.namelist()
             for entry in container.infolist():
@@ -135,7 +144,7 @@ def archive_metadata(archive):
                     (entry.external_attr >> 16) & 0o170000 != 0o120000,
                     "ZIP contains a symlink",
                 )
-            check_archive_checksums(
+            hashes = check_archive_checksums(
                 container,
                 [i.filename for i in container.infolist() if not i.is_dir()],
             )
@@ -145,14 +154,25 @@ def archive_metadata(archive):
                 "Wrong ZIP layout",
             )
             data = container.read("BUILD-INFO.json")
+            if patch := PROFILE.source_patch("windows"):
+                with container.open("bin/colmap.exe") as stream:
+                    vocab_smoke.check_executable(stream, patch)
+                require(
+                    [n for n in hashes if n.casefold() == "bin/openblas.dll"]
+                    == ["bin/openblas.dll"],
+                    "Missing or ambiguous OpenBLAS DLL",
+                )
+                vocab_blas.check_metadata(
+                    json.loads(data), hashes["bin/openblas.dll"]
+                )
     else:
-        with tarfile.open(archive) as container:
+        with tarfile.open(archive, "r:xz") as container:
             members = container.getmembers()
             for member in members:
                 safe_member(member.name)
                 if member.issym() or member.islnk():
                     safe_member(member.linkname)
-            check_archive_checksums(
+            hashes = check_archive_checksums(
                 container, [m.name for m in members if not m.isdir()]
             )
             require(
@@ -161,6 +181,12 @@ def archive_metadata(archive):
                 "Wrong tar layout",
             )
             data = container.extractfile("BUILD-INFO.json").read()
+            if patch := PROFILE.source_patch(platform):
+                with container.extractfile("bin/colmap") as stream:
+                    vocab_smoke.check_executable(stream, patch)
+                vocab_unix.check_metadata(
+                    json.loads(data), hashes["bin/colmap"]
+                )
     return json.loads(data), hashlib.sha256(data).hexdigest()
 
 
@@ -228,7 +254,7 @@ def validate_manifests(
             archive.stat().st_size == data["compressedBytes"],
             "Archive size mismatch",
         )
-        info, info_hash = archive_metadata(archive)
+        info, info_hash = archive_metadata(archive, platform)
         require(
             info_hash == data["buildInfoSha256"], "BUILD-INFO identity mismatch"
         )
@@ -236,7 +262,7 @@ def validate_manifests(
         # New archives must carry the same exact resolved profile in both places.
         has_profile = PROFILE.has_identity(info) or PROFILE.has_identity(data)
         profile_modes.add(has_profile)
-        if has_profile:
+        if has_profile or "sourcePatch" in LOCK:
             PROFILE.check_identity(info)
             PROFILE.check_identity(data)
         if PROFILE.experimental:
@@ -272,6 +298,12 @@ def validate_manifests(
         )
         check_oiio_provenance(info, platform)
         check_focal_report(info["cpuValidation"].get("xmpFocalLength", {}))
+        for report in (data["validation"], info["cpuValidation"]):
+            vocab_smoke.check_report(report, PROFILE.source_patch(platform))
+            if platform == "windows" and PROFILE.source_patch(platform):
+                vocab_blas.check_report(info, report)
+        if platform != "windows" and PROFILE.source_patch(platform):
+            vocab_unix.check_roundtrip(info, data["validation"])
         for key in LOCK["disabledFeatures"]:
             require(
                 info["features"].get(key) is False,
@@ -316,6 +348,81 @@ def assert_new_release(repo, tag):
     )
 
 
+def check_automatic_attempt(repo, build, attempt_path):
+    require(
+        repo == build_route.REPOSITORY
+        and build.get("head_branch") == "main"
+        and build.get("path")
+        in (
+            build_route.WORKFLOW,
+            build_route.WORKFLOW + "@main",
+            build_route.WORKFLOW + "@" + build_route.MAIN_REF,
+        )
+        and PROFILE.id == build_route.AUTO_PROFILE
+        and set(PROFILE.platforms) == set(PLATFORMS),
+        "Only the automatic three-platform main build is eligible",
+    )
+    # A successful push alone does not prove the selected matrix. Ask for
+    # this attempt, never the run's latest jobs or a union of its attempts.
+    expected = {"select"} | {
+        build_route.job_name(
+            platform,
+            PROFILE.id,
+            build_route.AUTO_SELECTION,
+            build_route.AUTO_ORIGIN,
+        )
+        for platform in PROFILE.platforms
+    }
+    response = api(repo, attempt_path + "/jobs?per_page=100")
+    jobs = response.get("jobs")
+    require(
+        isinstance(jobs, list)
+        and len(jobs) == response.get("total_count") == len(expected)
+        and {job.get("name") for job in jobs} == expected,
+        "Missing, mixed or unexpected automatic build jobs",
+    )
+    for job in jobs:
+        require(
+            job.get("run_id") == build["id"]
+            and job.get("run_attempt") == build["run_attempt"]
+            and job.get("head_branch") == "main"
+            and job.get("head_sha") == build["head_sha"]
+            and job.get("status") == "completed"
+            and job.get("conclusion") == "success",
+            "Automatic build jobs must succeed on the same run, attempt and commit",
+        )
+
+
+def source_build(repo, run_id, attempt):
+    attempt_path = f"actions/runs/{run_id}/attempts/{attempt}"
+    build = api(repo, attempt_path)
+    require(
+        build.get("event") in ("workflow_dispatch", "push")
+        and build.get("id") == run_id
+        and build.get("run_attempt") == attempt
+        and build.get("status") == "completed"
+        and build.get("conclusion") == "success"
+        and re.fullmatch(r"[0-9a-f]{40}", build.get("head_sha") or ""),
+        "Expected the requested successful runtime build attempt",
+    )
+    require(
+        (build.get("repository") or {}).get("full_name") == repo
+        and (build.get("head_repository") or {}).get("full_name") == repo,
+        "Source run belongs to another repository",
+    )
+    workflow_id = build.get("workflow_id")
+    require(type(workflow_id) is int and workflow_id > 0, "Invalid workflow ID")
+    workflow = api(repo, f"actions/workflows/{workflow_id}")
+    require(
+        workflow.get("id") == workflow_id
+        and workflow.get("path") == build_route.WORKFLOW,
+        "Unexpected source build workflow",
+    )
+    if build["event"] == "push":
+        check_automatic_attempt(repo, build, attempt_path)
+    return build
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run-id", type=int, required=True)
@@ -332,7 +439,7 @@ def main():
         help="Explicitly create a new tag and Release",
     )
     args = parser.parse_args()
-    repo = os.environ.get("GITHUB_REPOSITORY", "ooolabdev/ooosplat-colmap")
+    repo = os.environ.get("GITHUB_REPOSITORY", build_route.REPOSITORY)
     require(
         re.fullmatch(r"ooolabdev/[A-Za-z0-9_.-]+", repo),
         "Unexpected target repository",
@@ -342,22 +449,7 @@ def main():
         args.revision == LOCK["runtimeRevision"],
         "Revision must match the selected profile",
     )
-    build = api(repo, f"actions/runs/{args.run_id}/attempts/{args.attempt}")
-    require(
-        build["event"] == "workflow_dispatch"
-        and build["conclusion"] == "success",
-        "Source build must be a successful manually dispatched run",
-    )
-    workflow = api(repo, "actions/workflows/" + str(build["workflow_id"]))
-    require(
-        workflow["path"] == ".github/workflows/runtime-build.yml",
-        "Unexpected source build workflow",
-    )
-    require(
-        build["repository"]["full_name"] == repo
-        and build["head_repository"]["full_name"] == repo,
-        "Source run belongs to another repository",
-    )
+    build = source_build(repo, args.run_id, args.attempt)
     directory = Path(args.directory).resolve()
     require(
         not directory.exists(), "Release validation directory must be fresh"
@@ -402,6 +494,14 @@ def main():
         "No GitHub token, CUDA Toolkit, vcpkg or local compilation is required.",
         f"Offline SIFT vocabulary is bundled at `{LOCK['offlineVocabulary']['path']}` (SHA-256 `{LOCK['offlineVocabulary']['sha256']}`).",
         "COLMAP CPU fallback does not imply other projects can train without a GPU.",
+        *(
+            [
+                "Vocabulary indexing uses platform-specific CPU scheduling. See sourcePatch in BUILD-INFO.json.",
+                "Linux and macOS compare saved indexes and ranked queries with the matching runtime.2 package. On macOS 14 the original indexing path remains in use.",
+            ]
+            if "unixSourcePatches" in LOCK
+            else []
+        ),
         "",
         *(
             [

@@ -4,6 +4,7 @@
 import hashlib
 import json
 import re
+from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
@@ -129,9 +130,73 @@ def checked_patch_path(root, relative, checksum):
     hash_value(checksum, 64, "patch SHA-256")
     require(
         path.is_file() and sha256_bytes(path.read_bytes()) == checksum,
-        "OpenImageIO XMP focal-length patch is missing or changed",
+        f"Runtime patch is missing or changed: {relative}",
     )
     return path
+
+
+def resolve_source_patch(root, profile_id, profile, catalog):
+    # Never silently downgrade this candidate to an unpatched build, or
+    # activate the source change for an existing stable or HIP profile.
+    if profile_id != "4.2.1-runtime.3":
+        require(
+            not {"sourcePatchId", "unixSourcePatchIds"} & profile.keys(),
+            "Unexpected source patch",
+        )
+        return {}
+    patch_id = identifier(profile.get("sourcePatchId"))
+    require(
+        patch_id == "colmap-4.2.1-windows-vocab-index-v4",
+        "The Windows candidate requires the guarded vocabulary index patch",
+    )
+    unix = profile.get("unixSourcePatchIds")
+    require(
+        unix
+        == {p: f"colmap-4.2.1-{p}-vocab-index-v1" for p in ("linux", "macos")},
+        "Missing or incompatible Unix vocabulary index patch",
+    )
+    return {
+        "sourcePatch": source_edit(root, profile, catalog, "windows", patch_id),
+        "unixSourcePatches": {
+            p: source_edit(root, profile, catalog, p, name)
+            for p, name in unix.items()
+        },
+    }
+
+
+def source_edit(root, profile, catalog, platform, patch_id):
+    patch = catalog.get(patch_id)
+    filename = (
+        patch_id
+        if platform == "windows"
+        else "colmap-4.2.1-unix-vocab-index-v1"
+    )
+    hashes = {
+        "patchSha256",
+        "beforeSha256",
+        "afterSha256",
+        "stagedTreeSha256",
+        "versionSha256",
+    }
+    expected = {
+        "target": "colmap/source",
+        "upstreamCommit": profile["upstreamCommit"],
+        "platforms": [platform],
+        "patch": f"patches/{filename}.patch",
+        "file": "src/colmap/retrieval/visual_index.cc",
+        "requiredChecks": ["vocab-index-parity"],
+    }
+    require(
+        isinstance(patch, dict)
+        and set(patch) == set(expected) | hashes
+        and all(patch[k] == v for k, v in expected.items())
+        and patch["beforeSha256"] != patch["afterSha256"],
+        f"Missing or incompatible COLMAP source patch: {patch_id}",
+    )
+    for key in hashes:
+        hash_value(patch[key], 64, key)
+    checked_patch_path(root, patch["patch"], patch["patchSha256"])
+    return {"id": patch_id, **patch}
 
 
 @dataclass(frozen=True)
@@ -179,8 +244,14 @@ class RuntimeProfile:
     def snapshot_bytes(self):
         return canonical_bytes(self.snapshot())
 
-    def identity(self):
-        return {
+    def source_patch(self, platform):
+        if platform in ("linux", "macos"):
+            return self.lock.get("unixSourcePatches", {}).get(platform)
+        patch = self.lock.get("sourcePatch")
+        return patch if patch and platform in patch["platforms"] else None
+
+    def identity(self, platform=None):
+        identity = {
             "profileId": self.id,
             "compatibilityAdapter": self.compatibility_adapter,
             "resolvedProfileSha256": sha256_bytes(self.snapshot_bytes()),
@@ -188,19 +259,40 @@ class RuntimeProfile:
             # not the line endings or layout of a monolithic source file.
             "toolchainLockSha256": sha256_bytes(canonical_bytes(self.lock)),
         }
+        if platform is not None and "sourcePatch" in self.lock:
+            require(platform in self.platforms, "Invalid source patch platform")
+            identity["sourceRepository"] = self.lock["upstreamRepository"]
+            identity["sourcePatch"] = deepcopy(self.source_patch(platform))
+        return identity
 
-    def dependency_identity(self):
+    def dependency_identity(self, platform=None):
         """Only recipe-relevant values, never the release/profile identifier."""
-        return {
+        identity = {
             "vcpkgRegistryBaseline": self.vcpkg_registry_baseline,
             "openImageIOPort": self.openimageio_port,
             "openImageIOPatch": self.lock["openImageIOPatch"]["vcpkg"],
         }
+        if edit := self.source_patch(platform):
+            if platform != "macos":
+                from vocab_blas import recipe
+
+                identity["openblas"] = recipe(platform)
+            if platform != "windows":
+                identity["vocabIndex"] = edit["id"]
+        return identity
 
     def check_identity(self, record):
-        for key, expected in self.identity().items():
+        if "sourcePatch" in self.lock:
             require(
-                record.get(key) == expected,
+                record.get("platform") in self.platforms
+                and record.get("sourceCommit") == self.lock["upstreamCommit"],
+                "Missing or wrong patched source identity",
+            )
+        else:
+            require("sourcePatch" not in record, "Unexpected source patch")
+        for key, expected in self.identity(record.get("platform")).items():
+            require(
+                key in record and record[key] == expected,
                 f"Runtime profile identity mismatch: {key}",
             )
 
@@ -213,6 +305,7 @@ class RuntimeProfile:
                 "profileId",
                 "compatibilityAdapter",
                 "resolvedProfileSha256",
+                "sourcePatch",
             )
         )
 
@@ -275,7 +368,13 @@ def load_profile(root=HERE, profile_id=None):
             "openImageIOPort",
             "patchIds",
         },
-        {"channel", "gpuBackend", "platforms"},
+        {
+            "channel",
+            "gpuBackend",
+            "platforms",
+            "sourcePatchId",
+            "unixSourcePatchIds",
+        },
     )
     version = profile["colmapVersion"]
     revision = profile["runtimeRevision"]
@@ -449,6 +548,7 @@ def load_profile(root=HERE, profile_id=None):
             )
         },
         "openImageIOPatch": {"vcpkg": selected},
+        **resolve_source_patch(root, profile_id, profile, catalog),
         **toolchain,
         **(
             {k: profile[k] for k in ("channel", "gpuBackend", "platforms")}

@@ -6,7 +6,7 @@ on:
       profile:
         description: Locked source and GPU backend profile
         type: choice
-        options: [4.2.1-runtime.2, 4.3.0.dev0-66c958b2-hip-experimental.1]
+        options: [4.2.1-runtime.2, 4.2.1-runtime.3, 4.3.0.dev0-66c958b2-hip-experimental.1]
         default: 4.2.1-runtime.2
       run_id:
         description: Successful runtime-build run ID (all platforms of the selected profile)

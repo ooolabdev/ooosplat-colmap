@@ -17,6 +17,8 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import vocab_blas
+import vocab_unix
 from bundle import (
     LINUX_SYSTEM,
     Collector,
@@ -36,6 +38,7 @@ from common import (
     check_cuda_commands,
     check_paths,
     check_vocabulary,
+    checked_msvc_license,
     checksum_lines,
     compatible_key,
     extract,
@@ -46,9 +49,15 @@ from common import (
     write_json,
 )
 from compiler_launcher import normalize_argument
+from config import load_profile
 from focal_smoke import expected_cases
 from oiio_patch import patch_identity
-from release import CHECKS, assert_new_release, validate_manifests
+from release import (
+    CHECKS,
+    archive_metadata,
+    assert_new_release,
+    validate_manifests,
+)
 from runtime import (
     Build,
     linux_chainload_toolchain,
@@ -58,6 +67,7 @@ from runtime import (
 from smoke import (
     check_loop_matches,
     check_mask,
+    check_msvc_component,
     create_model,
     images,
     inspect_package,
@@ -281,6 +291,66 @@ class CacheAndArchiveTests(unittest.TestCase):
             "f1e3d56ceb2ad68aae0711b910375009e651ac5530fa0760f0dea6e81e54fae1",
         )
         self.assertEqual(license_entry["bytes"], 39644)
+        self.assertEqual(
+            sha256(checked_msvc_license()), license_entry["sha256"]
+        )
+
+    def test_msvc_license_collection_and_zip_verification_are_offline(self):
+        with (
+            tempfile.TemporaryDirectory() as d,
+            patch(
+                "urllib.request.urlopen", side_effect=AssertionError("network")
+            ),
+        ):
+            build = Build("windows", d)
+            collector = Collector(build)
+            collector.collect_msvc_license("14.44.35207")
+            record = collector.components["MSVC"]
+            source = record["source"]
+            self.assertEqual(
+                HERE.parent.parent / source["repositoryPath"],
+                checked_msvc_license(),
+            )
+            check_msvc_component(build.stage, [record])
+            (name,) = record["licenseFiles"]
+            archive = build.root / "test.zip"
+            with zipfile.ZipFile(archive, "w") as z:
+                z.write(build.stage / name, name)
+            unpacked = build.root / "unpacked"
+            extract(archive, unpacked)
+            check_msvc_component(unpacked, [record])
+            for components in (
+                [],
+                [record, record],
+                [{**record, "source": {}}],
+            ):
+                with self.assertRaisesRegex(RuntimeError, "license record"):
+                    check_msvc_component(unpacked, components)
+            path = unpacked / name
+            for data in (b"truncated", bytes(path.stat().st_size)):
+                path.write_bytes(data)
+                with self.assertRaisesRegex(RuntimeError, "SHA-256 mismatch"):
+                    check_msvc_component(unpacked, [record])
+
+    def test_missing_msvc_license_stops_before_tool_download(self):
+        with (
+            tempfile.TemporaryDirectory() as d,
+            patch("runtime.host.system", return_value="Windows"),
+            patch("runtime.host.machine", return_value="AMD64"),
+            patch("runtime.git", return_value=""),
+            patch("common.HERE", Path(d)),
+            patch("runtime.download") as download,
+        ):
+            build = Build("windows", d)
+            with self.assertRaisesRegex(
+                RuntimeError, "Missing MSVC runtime license"
+            ):
+                build.prepare()
+            download.assert_not_called()
+            with self.assertRaisesRegex(
+                RuntimeError, "Missing MSVC runtime license"
+            ):
+                Collector(build).collect_msvc_license("14.44.35207")
 
     def test_compatible_family_changes_only_for_real_inputs(self):
         a = compatible_key(
@@ -735,18 +805,18 @@ class ReleaseTests(unittest.TestCase):
     def setUp(self):
         self.vocabulary = lock_small_vocabulary(self)
 
-    def make_archives(self, root, *, with_profile=True):
+    def make_archives(self, root, *, with_profile=True, profile=PROFILE):
         for platform, arch in PLATFORMS.items():
             includes_profile = with_profile is True or (
                 isinstance(with_profile, set) and platform in with_profile
             )
             info = {
                 "schemaVersion": 1,
-                **(PROFILE.identity() if includes_profile else {}),
+                **(profile.identity(platform) if includes_profile else {}),
                 "repository": "ooolabdev/ooosplat-colmap",
                 "platform": platform,
                 "architecture": arch,
-                "runtimeRevision": LOCK["runtimeRevision"],
+                "runtimeRevision": profile.lock["runtimeRevision"],
                 "runId": "42",
                 "runAttempt": "1",
                 "scriptCommit": "a" * 40,
@@ -781,6 +851,34 @@ class ReleaseTests(unittest.TestCase):
                 else [],
                 "offlineVocabulary": dict(LOCK["offlineVocabulary"]),
             }
+            executable = b"fixture"
+            if edit := profile.source_patch(platform):
+                executable += edit["id"].encode() + b"\0"
+                validation = info["cpuValidation"]
+                info["dependencyRecipe"] = profile.dependency_identity(platform)
+                validation["checks"].append("vocab-index-parity")
+                validation["vocabIndex"] = {
+                    n: {"indexSha256": "1" * 64, "candidatesSha256": "2" * 64}
+                    for n in ("1", "2", "-1")
+                }
+                validation["vocabIndex"]["-1"]["autoBudget"] = {
+                    "target": 1,
+                    "hardware": 4,
+                    "affinity": 4,
+                    "omp_max": 1,
+                    "phys_mib": 8192,
+                    "commit_mib": 8192,
+                }
+                if platform == "windows":
+                    blas = b"OpenBLAS release validation fixture"
+                    info["vocabOpenBLAS"] = {
+                        **vocab_blas.EXPECTED,
+                        "sha256": hashlib.sha256(blas).hexdigest(),
+                    }
+                    validation["vocabOpenBLAS"] = info["vocabOpenBLAS"]
+                    validation["checks"].append(vocab_blas.CHECK)
+                else:
+                    self.unix_evidence(info, executable)
             folder = root / platform
             folder.mkdir()
             # Metadata gate fixtures never execute a pretend COLMAP binary.
@@ -793,8 +891,10 @@ class ReleaseTests(unittest.TestCase):
                 LOCK["offlineVocabulary"]["path"]: self.vocabulary,
                 "bin/colmap.exe"
                 if platform == "windows"
-                else "bin/colmap": b"fixture",
+                else "bin/colmap": executable,
             }
+            if platform == "windows" and profile.source_patch(platform):
+                entries["bin/openblas.dll"] = blas
             entries["SHA256SUMS"] = (
                 "\n".join(
                     f"{hashlib.sha256(content).hexdigest()}  {name}"
@@ -828,15 +928,232 @@ class ReleaseTests(unittest.TestCase):
                 f"{digest}  {archive.name}\n"
             )
 
-    def validate(self, root):
+    def unix_evidence(self, info, executable):
+        platform = info["platform"]
+        binary = hashlib.sha256(executable).hexdigest()
+        info["vocabBuild"] = {
+            **vocab_unix.identity(platform),
+            "executableSha256": binary,
+            "archiveSha256": "a" * 64,
+            "linkSha256": "b" * 64,
+            "faissCompileSha256": "c" * 64,
+            "visualCompileSha256": "d" * 64,
+            "symbolCheck": "static-openblas"
+            if platform == "linux"
+            else "weak-threading-accelerate",
+            "symbols": [
+                "0001 T sgemm_",
+                "0002 T openblas_get_config",
+                "0003 T openblas_get_num_threads",
+                "0004 T openblas_get_parallel",
+            ]
+            if platform == "linux"
+            else [
+                "(undefined) weak external _BLASSetThreading (from Accelerate)",
+                "(undefined) weak external _BLASGetThreading (from Accelerate)",
+                "(undefined) external _sgemm_ (from Accelerate)",
+            ],
+        }
+        validation = info["cpuValidation"]
+        validation["checks"].append(vocab_unix.CHECK)
+        runs = validation["vocabIndex"]
+        for key in ("reference", "runtime2"):
+            runs[key] = runs["1"].copy()
+        runs["-1"]["autoBudget"] = {
+            "target": 3,
+            "hardware": 4,
+            "affinity": 4,
+            "quota": 4,
+            "normal": 1,
+            "omp_max": 4,
+            "available_mib": 4096,
+        }
+        validation["environment"] = {
+            "developmentSearchPathsRemoved": True,
+            "cudaVisibleDevices": "-1",
+            "testedSystem": "offline fixture",
+        }
+        native = validation["vocabNative"] = {
+            "workers": {
+                key: [[count, slices, 512]] * 6
+                for key, count, slices in (
+                    ("1", 1, 1),
+                    ("2", 2, 2),
+                    ("-1", 3, 4),
+                    ("reference", 2, 2),
+                )
+            },
+            "ndis": [1024] * 6,
+            "autoNdis": [1024] * 6,
+            "boundary": {"workers": [[2, 2, 39]] * 6, "ndis": [78] * 6},
+            "runtime2Sha256": vocab_unix.RUNTIME2[platform],
+            "executableSha256": binary,
+        }
+        if platform == "linux":
+            symbols = ["0000 0140 T blas_memory_alloc", "1000 2000 b memory"]
+            info["vocabBuild"]["workspace"] = {
+                "slots": 128,
+                "executable": symbols,
+                "archive": ["libopenblas.a:memory.c.o:" + s for s in symbols],
+            }
+            native["openblasWarmup"] = 128
+            native["openblasConfig"] = (
+                "OpenBLAS 0.3.33 DYNAMIC_ARCH USE_LOCKING Haswell SINGLE_THREADED"
+            )
+        omp = "libgomp.so.1" if platform == "linux" else "libomp.dylib"
+        native["referenceLoadedFiles"] = [f"/runtime2/lib/{omp}"]
+        validation["loadedFiles"] = [f"/package/lib/{omp}"]
+        if platform == "macos":
+            for files in (
+                native["referenceLoadedFiles"],
+                validation["loadedFiles"],
+            ):
+                files.append(
+                    "/System/Library/Frameworks/Accelerate.framework/Versions/A/Frameworks/vecLib.framework/Versions/A/libBLAS.dylib"
+                )
+
+    def validate(self, root, profile=PROFILE):
         return validate_manifests(
             root,
             "ooolabdev/ooosplat-colmap",
             42,
             1,
             "a" * 40,
-            LOCK["runtimeRevision"],
+            profile.lock["runtimeRevision"],
         )
+
+    def test_candidate_archive_requires_patch_and_parity_evidence(self):
+        profile = load_profile(profile_id="4.2.1-runtime.3")
+        profile.lock["offlineVocabulary"] = LOCK["offlineVocabulary"]
+        with (
+            patch("release.PROFILE", profile),
+            patch("release.LOCK", profile.lock),
+            tempfile.TemporaryDirectory() as directory,
+        ):
+            root = Path(directory)
+            self.make_archives(root, profile=profile)
+            self.validate(root, profile)
+            path = root / "windows/runtime.manifest.json"
+            manifest = read_json(path)
+            for fault in ("no-default", "wrong-target", "different-index"):
+                data = copy.deepcopy(manifest)
+                runs = data["validation"]["vocabIndex"]
+                if fault == "no-default":
+                    del runs["-1"]
+                elif fault == "wrong-target":
+                    runs["-1"]["autoBudget"]["target"] = 3
+                else:
+                    runs["-1"]["indexSha256"] = "3" * 64
+                write_json(path, data)
+                with (
+                    self.subTest(fault=fault),
+                    self.assertRaisesRegex(RuntimeError, "vocabulary indexing"),
+                ):
+                    self.validate(root, profile)
+            for key in ("sourcePatch", "vocabIndex", "vocabOpenBLAS"):
+                data = copy.deepcopy(manifest)
+                if key == "sourcePatch":
+                    data.pop(key)
+                else:
+                    data["validation"].pop(key)
+                write_json(path, data)
+                with self.assertRaises(RuntimeError):
+                    self.validate(root, profile)
+
+    def test_unix_candidate_requires_old_package_native_and_repeated_parity(
+        self,
+    ):
+        profile = load_profile(profile_id="4.2.1-runtime.3")
+        profile.lock["offlineVocabulary"] = LOCK["offlineVocabulary"]
+        with (
+            patch("release.PROFILE", profile),
+            patch("release.LOCK", profile.lock),
+            tempfile.TemporaryDirectory() as directory,
+        ):
+            root = Path(directory)
+            self.make_archives(root, profile=profile)
+            self.validate(root, profile)
+            for platform in ("linux", "macos"):
+                path = root / platform / "runtime.manifest.json"
+                original = read_json(path)
+                for error in (
+                    "runtime2",
+                    "reference",
+                    "workers",
+                    "ndis",
+                    "executableSha256",
+                    "runtime2Sha256",
+                    "stage",
+                    "env",
+                    "check",
+                ):
+                    data = copy.deepcopy(original)
+                    validation = data["validation"]
+                    native = validation["vocabNative"]
+                    runs = validation["vocabIndex"]
+                    if error in ("runtime2", "reference"):
+                        runs[error]["candidatesSha256"] = "f" * 64
+                    elif error == "workers":
+                        native["workers"]["2"][0][0] = 1
+                    elif error == "ndis":
+                        native["ndis"][0] += 1
+                    elif error == "stage":
+                        for trial in runs.values():
+                            trial["indexSha256"] = "e" * 64
+                    elif error == "env":
+                        validation.pop("environment")
+                    elif error == "check":
+                        validation["checks"].remove(vocab_unix.CHECK)
+                    else:
+                        del native[error]
+                    write_json(path, data)
+                    with (
+                        self.subTest(platform=platform, error=error),
+                        self.assertRaises(RuntimeError),
+                    ):
+                        self.validate(root, profile)
+                write_json(path, original)
+
+    def test_candidate_requires_the_exact_exercised_openblas_dll(self):
+        profile = load_profile(profile_id="4.2.1-runtime.3")
+        profile.lock["offlineVocabulary"] = LOCK["offlineVocabulary"]
+        with (
+            patch("release.PROFILE", profile),
+            patch("release.LOCK", profile.lock),
+            tempfile.TemporaryDirectory() as directory,
+        ):
+            root = Path(directory)
+            self.make_archives(root, profile=profile)
+            with zipfile.ZipFile(root / "windows/runtime.zip") as original:
+                entries = {
+                    name: original.read(name)
+                    for name in original.namelist()
+                    if name != "SHA256SUMS"
+                }
+            for fault in ("missing", "replaced", "duplicate"):
+                files = entries.copy()
+                if fault == "missing":
+                    del files["bin/openblas.dll"]
+                elif fault == "replaced":
+                    files["bin/openblas.dll"] = b"unverified DLL"
+                else:
+                    files["bin/OPENBLAS.DLL"] = files["bin/openblas.dll"]
+                # Even a valid internal checksum cannot override which DLL
+                # ran in the original Windows acceptance.
+                sums = "".join(
+                    f"{hashlib.sha256(data).hexdigest()}  {name}\n"
+                    for name, data in sorted(files.items())
+                )
+                archive = root / (fault + ".zip")
+                with zipfile.ZipFile(archive, "w") as z:
+                    for name, data in files.items():
+                        z.writestr(name, data)
+                    z.writestr("SHA256SUMS", sums)
+                with (
+                    self.subTest(fault=fault),
+                    self.assertRaisesRegex(RuntimeError, "OpenBLAS"),
+                ):
+                    archive_metadata(archive, "windows")
 
     def test_all_three_same_original_archives(self):
         with tempfile.TemporaryDirectory() as d:
@@ -1126,12 +1443,11 @@ class WorkflowAndFixtureTests(unittest.TestCase):
             )
         )
 
-    def test_only_manual_full_builds_and_default_disabled_publication(self):
+    def test_manual_legacy_builds_and_default_disabled_publication(self):
         import yaml
 
         workflows = HERE.parents[1] / ".github/workflows"
         for path in list(workflows.glob("build-*.yml")) + [
-            workflows / "runtime-build.yml",
             workflows / "runtime-release.yml",
         ]:
             data = yaml.load(path.read_text(), Loader=yaml.BaseLoader)

@@ -1,0 +1,112 @@
+--- a/src/colmap/retrieval/visual_index.cc
++++ b/src/colmap/retrieval/visual_index.cc
+@@ -37,7 +37,9 @@
+ #include "colmap/util/logging.h"
+ #include "colmap/util/threading.h"
+ 
++#include <algorithm>
+ #include <fstream>
++#include <string_view>
+ 
+ #include <Eigen/Core>
+ #include <boost/heap/fibonacci_heap.hpp>
+@@ -48,11 +50,58 @@
+ #include <faiss/index_io.h>
+ #ifdef _OPENMP
+ #include <omp.h>
++#else
++#error "The Windows vocabulary indexing patch requires OpenMP"
+ #endif
++
++extern "C" char* openblas_get_config();
++extern "C" char* openblas_get_corename();
++extern "C" int openblas_get_num_threads();
++extern "C" int openblas_get_parallel();
+ 
+ namespace colmap {
+ namespace retrieval {
+ namespace {
++
++void CheckIndexOpenBLAS() {
++  // OpenBLAS builds this string in a shared buffer. Read it once, before
++  // any FAISS workers start. Require the complete pinned configuration:
++  // SINGLE_THREADED alone does not protect concurrent SGEMM workspaces.
++  static const bool compatible = [] {
++    const char* config = openblas_get_config();
++    const char* core = openblas_get_corename();
++    return config != nullptr && core != nullptr &&
++           std::string_view(config) ==
++               "OpenBLAS 0.3.33 NO_LAPACK NO_LAPACKE NO_AFFINITY "
++               "USE_LOCKING generic SINGLE_THREADED" &&
++           std::string_view(core) == "generic" &&
++           openblas_get_parallel() == 0 && openblas_get_num_threads() == 1;
++  }();
++  THROW_CHECK(compatible)
++      << "OpenBLAS 0.3.33 generic with USE_LOCKING and SINGLE_THREADED "
++         "required by colmap-4.2.1-windows-vocab-index-v2";
++}
++
++class ScopedIndexThreads {
++ public:
++  ScopedIndexThreads(int num_threads, Eigen::Index num_descriptors) {
++    CheckIndexOpenBLAS();
++    // Bound the team by the work available and MSVC's OpenMP limit.
++    const auto workers = std::min<Eigen::Index>(
++        {num_descriptors, GetEffectiveNumThreads(num_threads), 64});
++    omp_set_nested(0);
++    omp_set_num_threads(static_cast<int>(workers));
++  }
++
++  ~ScopedIndexThreads() {
++    omp_set_num_threads(previous_threads_);
++    omp_set_nested(previous_nested_);
++  }
++
++ private:
++  const int previous_threads_ = omp_get_max_threads();
++  const int previous_nested_ = omp_get_nested();
++};
+ 
+ std::unique_ptr<faiss::IndexIVF> BuildFaissIndex(
+     const VisualIndex::BuildOptions& options,
+@@ -139,7 +188,8 @@
+     const WordIds word_ids = FindWordIds(descriptors.data,
+                                          options.num_neighbors,
+                                          options.num_checks,
+-                                         options.num_threads);
++                                         options.num_threads,
++                                         /*indexing=*/true);
+ 
+     for (Eigen::Index i = 0; i < descriptors.data.rows(); ++i) {
+       const auto& descriptor = descriptors.data.row(i);
+@@ -618,7 +668,8 @@
+   WordIds FindWordIds(const FeatureDescriptorsFloatData& descriptors,
+                       int num_neighbors,
+                       int num_checks,
+-                      int num_threads) const {
++                      int num_threads,
++                      bool indexing = false) const {
+     THROW_CHECK_EQ(descriptors.cols(), kDescDim);
+     THROW_CHECK_GT(descriptors.rows(), 0);
+     THROW_CHECK_GT(num_neighbors, 0);
+@@ -629,6 +680,20 @@
+ 
+     faiss::IVFSearchParameters search_params;
+     search_params.nprobe = num_checks;
++
++    // Add is serial in both IndexImages and vocab_tree_retriever. Let FAISS
++    // split this image's rows at the top level: MSVC serializes nested teams.
++    // The outputs retain descriptor order for the serial AddEntry loop.
++    if (indexing) {
++      const ScopedIndexThreads threads(num_threads, descriptors.rows());
++      index_->search(descriptors.rows(),
++                     descriptors.data(),
++                     num_neighbors,
++                     distances.data(),
++                     word_ids.data(),
++                     &search_params);
++      return word_ids;
++    }
+ 
+ #pragma omp parallel num_threads(1)
+     {
