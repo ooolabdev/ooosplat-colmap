@@ -34,19 +34,28 @@ EXPECTED = {
 }
 
 
-def recipe():
+def recipe(platform="windows"):
+    require(platform in ("windows", "linux"), "Unexpected OpenBLAS platform")
+    options = list(OPTIONS)
+    if platform == "linux":
+        # Keep the locked Linux manifest's dynamic CPU dispatch.
+        options.remove("-DTARGET=GENERIC")
+        options[options.index("-DDYNAMIC_ARCH=OFF")] = "-DDYNAMIC_ARCH=ON"
+        options.append("-DNUM_PARALLEL=1")
     return {
         "version": "0.3.33",
         "portTree": PORT_TREE,
-        "cmakeOptions": list(OPTIONS),
+        "cmakeOptions": options,
     }
 
 
-def triplet_options():
+def triplet_options(platform="windows"):
     return (
         '\nif(PORT STREQUAL "openblas")\n'
         "  list(APPEND VCPKG_CMAKE_CONFIGURE_OPTIONS\n"
-        + "".join(f"    {option}\n" for option in OPTIONS)
+        + "".join(
+            f"    {option}\n" for option in recipe(platform)["cmakeOptions"]
+        )
         + "  )\nendif()\n"
     )
 

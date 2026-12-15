@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: BSD-3-Clause
-"""Offline gates for the opt-in Windows vocabulary indexing patch."""
+"""Offline gates for the opt-in platform vocabulary indexing patches."""
 
 import io
 import os
@@ -44,7 +44,7 @@ class SourcePatchTests(unittest.TestCase):
         self.profile = load_profile(profile_id=CANDIDATE)
         self.edit = self.profile.source_patch("windows")
 
-    def test_only_candidate_windows_compiles_an_export(self):
+    def test_only_candidate_compiles_an_export(self):
         hip = load_profile(profile_id="4.3.0.dev0-66c958b2-hip-experimental.1")
         self.assertEqual(PROFILE.id, "4.2.1-runtime.2")
         self.assertEqual(
@@ -55,7 +55,14 @@ class SourcePatchTests(unittest.TestCase):
         self.assertEqual(self.edit["id"], "colmap-4.2.1-windows-vocab-index-v4")
         self.assertEqual(
             self.profile.lock,
-            {**PROFILE.lock, "runtimeRevision": 3, "sourcePatch": self.edit},
+            {
+                **PROFILE.lock,
+                "runtimeRevision": 3,
+                "sourcePatch": self.edit,
+                "unixSourcePatches": {
+                    p: self.profile.source_patch(p) for p in ("linux", "macos")
+                },
+            },
         )
         self.assertEqual(
             self.profile.dependency_identity(), PROFILE.dependency_identity()
@@ -64,7 +71,7 @@ class SourcePatchTests(unittest.TestCase):
             for platform in profile.platforms:
                 with patch.object(runtime, "PROFILE", profile):
                     build = runtime.Build(platform, self.root)
-                active = profile == self.profile and platform == "windows"
+                active = profile == self.profile
                 self.assertEqual(build.cmake_source != build.source, active)
                 self.assertEqual(build.source_patch is not None, active)
                 if profile != self.profile:
@@ -111,14 +118,36 @@ class SourcePatchTests(unittest.TestCase):
             load_profile(self.root, CANDIDATE)
         self.assertEqual(load_profile(self.root).identity(), PROFILE.identity())
 
-    def test_only_windows_candidate_invalidates_unlocked_dependency_cache(self):
+    def test_only_candidate_invalidates_old_dependency_cache(self):
         hip = load_profile(profile_id="4.3.0.dev0-66c958b2-hip-experimental.1")
         for profile in (PROFILE, hip, self.profile):
             for platform in profile.platforms:
                 recipe = profile.dependency_identity(platform)
-                if profile != self.profile or platform != "windows":
+                if profile != self.profile:
                     self.assertEqual(recipe, profile.dependency_identity())
                     self.assertNotIn("openblas", recipe)
+                elif platform != "windows":
+                    self.assertNotEqual(recipe, profile.dependency_identity())
+                    self.assertEqual(
+                        recipe["vocabIndex"],
+                        profile.source_patch(platform)["id"],
+                    )
+                    if platform == "macos":
+                        self.assertNotIn("openblas", recipe)
+                    else:
+                        self.assertEqual(
+                            recipe["openblas"], vocab_blas.recipe("linux")
+                        )
+                        options = vocab_blas.triplet_options("linux")
+                        for flag in (
+                            "USE_LOCKING=ON",
+                            "USE_THREAD=OFF",
+                            "NUM_THREADS=64",
+                            "NUM_PARALLEL=1",
+                            "DYNAMIC_ARCH=ON",
+                        ):
+                            self.assertIn("-D" + flag, options)
+                        self.assertNotIn("TARGET=GENERIC", options)
         candidate = self.profile.dependency_identity("windows")
         self.assertEqual(candidate["openblas"], vocab_blas.recipe())
 
@@ -254,6 +283,51 @@ class SourcePatchTests(unittest.TestCase):
                 self.skipTest("Locked Git object absent in shallow checkout")
             stage = self.root / "export"
             source_patch.stage_source(repo, stage, self.profile)
+            for platform in ("linux", "macos"):
+                unix = self.root / platform
+                edit = self.profile.source_patch(platform)
+                source_patch.stage_source(repo, unix, self.profile, platform)
+                self.profile.verify_source_registry(unix)
+                ADAPTER.verify_source_version(unix, self.profile.lock)
+                self.assertEqual(
+                    sha256(unix / edit["file"]), edit["afterSha256"]
+                )
+                code = (unix / edit["file"]).read_text(encoding="utf8")
+                self.assertIn(edit["id"] + '"', code)
+                self.assertEqual(code.count("/*indexing=*/true"), 1)
+                self.assertIn("/*indexing=*/true", code.split("void Query(")[0])
+                self.assertIn("index.search_preassigned(", code)
+                self.assertIn("faiss::indexIVF_stats.add(stat)", code)
+                self.assertIn("BLASSetThreading(prior)", code)
+                self.assertIn("__builtin_available(macOS 15.0, *)", code)
+                self.assertIn('tokens.find(" USE_LOCKING ")', code)
+                guard = code.index(
+                    "static const bool supported = IndexBackend()"
+                )
+                for condition in (
+                    "index.parallel_mode != 0",
+                    "!params.nprobe",
+                    "typeid(index) != typeid(faiss::IndexIVFSpectralHash)",
+                    "typeid(*index.quantizer) != typeid(faiss::IndexFlatL2)",
+                    "index.quantizer->metric_type != faiss::METRIC_L2",
+                    "index.ntotal != 255531",
+                    "index.nlist != 1011",
+                    "index).nbit != 64",
+                ):
+                    self.assertLess(code.index(condition), guard)
+                self.assertIn("indexing && num_checks > 0", code)
+                self.assertIn("threads <= 0 ? AutoIndexWorkers()", code)
+                self.assertLess(code.index("sgemm_(&t"), guard)
+                self.assertLess(
+                    guard, code.index("omp parallel num_threads(workers)")
+                )
+                self.assertIn("catch (const std::exception& e)", code)
+                fail = code.index("FAISS_THROW_MSG(error.c_str())")
+                self.assertLess(code.index("BLASSetThreading(prior)"), fail)
+                self.assertLess(
+                    fail, code.index("faiss::indexIVF_stats.add(stat)")
+                )
+                self.assertIn("index_->search(descriptors.rows()", code)
         self.assertFalse((stage / ".git").exists())
         self.profile.verify_source_registry(stage)
         ADAPTER.verify_source_version(stage, self.profile.lock)
@@ -307,6 +381,12 @@ class SourcePatchTests(unittest.TestCase):
             text = text.replace("${" + key + "}", value)
         version.write_bytes(text.replace("\n", "\r\n").encode())
         source_patch.check_stage(stage, self.edit, configured=True)
+        for platform in ("linux", "macos"):
+            unix = self.root / platform
+            (unix / source_patch.VERSION_FILE).write_bytes(text.encode())
+            source_patch.check_stage(
+                unix, self.profile.source_patch(platform), configured=True
+            )
         (stage / "unexpected.cc").write_bytes(b"extra")
         with self.assertRaisesRegex(RuntimeError, "tree mismatch"):
             source_patch.check_stage(stage, self.edit, configured=True)

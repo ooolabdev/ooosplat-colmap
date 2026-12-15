@@ -15,6 +15,7 @@ from pathlib import Path
 import hip
 import vocab_blas
 import vocab_smoke
+import vocab_unix
 from common import (
     LOCK,
     PLATFORMS,
@@ -170,7 +171,7 @@ def archive_metadata(archive, platform):
                 safe_member(member.name)
                 if member.issym() or member.islnk():
                     safe_member(member.linkname)
-            check_archive_checksums(
+            hashes = check_archive_checksums(
                 container, [m.name for m in members if not m.isdir()]
             )
             require(
@@ -179,6 +180,12 @@ def archive_metadata(archive, platform):
                 "Wrong tar layout",
             )
             data = container.extractfile("BUILD-INFO.json").read()
+            if patch := PROFILE.source_patch(platform):
+                with container.extractfile("bin/colmap") as stream:
+                    vocab_smoke.check_executable(stream, patch)
+                vocab_unix.check_metadata(
+                    json.loads(data), hashes["bin/colmap"]
+                )
     return json.loads(data), hashlib.sha256(data).hexdigest()
 
 
@@ -292,8 +299,10 @@ def validate_manifests(
         check_focal_report(info["cpuValidation"].get("xmpFocalLength", {}))
         for report in (data["validation"], info["cpuValidation"]):
             vocab_smoke.check_report(report, PROFILE.source_patch(platform))
-            if PROFILE.source_patch(platform):
+            if platform == "windows" and PROFILE.source_patch(platform):
                 vocab_blas.check_report(info, report)
+        if platform != "windows" and PROFILE.source_patch(platform):
+            vocab_unix.check_roundtrip(info, data["validation"])
         for key in LOCK["disabledFeatures"]:
             require(
                 info["features"].get(key) is False,
@@ -424,6 +433,14 @@ def main():
         "No GitHub token, CUDA Toolkit, vcpkg or local compilation is required.",
         f"Offline SIFT vocabulary is bundled at `{LOCK['offlineVocabulary']['path']}` (SHA-256 `{LOCK['offlineVocabulary']['sha256']}`).",
         "COLMAP CPU fallback does not imply other projects can train without a GPU.",
+        *(
+            [
+                "Vocabulary indexing uses platform-specific CPU scheduling. See sourcePatch in BUILD-INFO.json.",
+                "Linux and macOS compare saved indexes and ranked queries with the matching runtime.2 package. On macOS 14 the original indexing path remains in use.",
+            ]
+            if "unixSourcePatches" in LOCK
+            else []
+        ),
         "",
         *(
             [

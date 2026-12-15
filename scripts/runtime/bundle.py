@@ -13,6 +13,7 @@ from pathlib import Path
 import hip
 import vocab_blas
 import vocab_smoke
+import vocab_unix
 from common import (
     ADAPTER,
     HERE,
@@ -798,6 +799,9 @@ def collect(build):
             )
     from smoke import create_model
 
+    if build.platform != "windows" and PROFILE.source_patch(build.platform):
+        vocab_unix.audit_executable(build)
+
     vocabulary = download(LOCK["offlineVocabulary"], build.root / "downloads")
     destination = build.stage / LOCK["offlineVocabulary"]["path"]
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -958,8 +962,10 @@ def package(build):
         vocab_smoke.check_report(
             validation, PROFILE.source_patch(build.platform)
         )
-        if PROFILE.source_patch(build.platform):
+        if build.platform == "windows" and PROFILE.source_patch(build.platform):
             vocab_blas.check_report(unpacked_info, validation)
+    if build.platform != "windows" and PROFILE.source_patch(build.platform):
+        vocab_unix.check_roundtrip(unpacked_info, report)
     manifest = {
         "schemaVersion": 1,
         **PROFILE.identity(build.platform),

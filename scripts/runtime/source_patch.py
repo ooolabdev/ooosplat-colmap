@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: BSD-3-Clause
-"""One pinned Windows COLMAP edit in a separate, fully verified source tree."""
+"""One pinned platform edit in a separate, fully verified COLMAP tree."""
 
 import io
 import ntpath
@@ -63,9 +63,9 @@ def apply_exact(original, diff, patch):
     return result
 
 
-def stage_source(upstream, stage, profile):
+def stage_source(upstream, stage, profile, platform="windows"):
     """Export Git objects, independent of Windows checkout CRLF conversion."""
-    patch = profile.source_patch("windows")
+    patch = profile.source_patch(platform)
     diff = checked_patch_path(
         profile.root, patch["patch"], patch["patchSha256"]
     ).read_bytes()

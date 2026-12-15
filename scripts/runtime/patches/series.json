@@ -1,6 +1,32 @@
 {
   "schemaVersion": 1,
   "patches": {
+    "colmap-4.2.1-linux-vocab-index-v1": {
+      "target": "colmap/source",
+      "upstreamCommit": "bd1fcf654d2dd8fefa1466999c190a246f83f4b9",
+      "platforms": ["linux"],
+      "patch": "patches/colmap-4.2.1-unix-vocab-index-v1.patch",
+      "patchSha256": "36f42085f10bedba5b1529b7abf33fb7a0ff7d2a0a09f759bdeb32bf18ec6ff8",
+      "file": "src/colmap/retrieval/visual_index.cc",
+      "beforeSha256": "f957768c46480a8bfb0f10d3d9e7a871f9365a1452b77b385607c91d2543586f",
+      "afterSha256": "822c12788f8401632e52fdd31f3fff1ca386dd1092d5d7eb3d1093011006939d",
+      "stagedTreeSha256": "af89edf844e4737236aa48b16b994659bd016a1a18c25dd99f17ed4b888bf381",
+      "versionSha256": "7b90717128f842237a24fca4df50331bf41c5833d7d6f7614f60d0a964a94891",
+      "requiredChecks": ["vocab-index-parity"]
+    },
+    "colmap-4.2.1-macos-vocab-index-v1": {
+      "target": "colmap/source",
+      "upstreamCommit": "bd1fcf654d2dd8fefa1466999c190a246f83f4b9",
+      "platforms": ["macos"],
+      "patch": "patches/colmap-4.2.1-unix-vocab-index-v1.patch",
+      "patchSha256": "36f42085f10bedba5b1529b7abf33fb7a0ff7d2a0a09f759bdeb32bf18ec6ff8",
+      "file": "src/colmap/retrieval/visual_index.cc",
+      "beforeSha256": "f957768c46480a8bfb0f10d3d9e7a871f9365a1452b77b385607c91d2543586f",
+      "afterSha256": "822c12788f8401632e52fdd31f3fff1ca386dd1092d5d7eb3d1093011006939d",
+      "stagedTreeSha256": "af89edf844e4737236aa48b16b994659bd016a1a18c25dd99f17ed4b888bf381",
+      "versionSha256": "7b90717128f842237a24fca4df50331bf41c5833d7d6f7614f60d0a964a94891",
+      "requiredChecks": ["vocab-index-parity"]
+    },
     "colmap-4.2.1-windows-vocab-index-v4": {
       "target": "colmap/source",
       "upstreamCommit": "bd1fcf654d2dd8fefa1466999c190a246f83f4b9",

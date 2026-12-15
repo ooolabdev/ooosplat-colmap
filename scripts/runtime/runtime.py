@@ -16,6 +16,7 @@ from pathlib import Path
 import hip
 import source_patch
 import vocab_blas
+import vocab_unix
 from common import (
     ADAPTER,
     HERE,
@@ -499,7 +500,9 @@ class Build:
         PROFILE.verify_source_registry(self.source)
         if self.source_patch:
             self.check_upstream()
-            source_patch.stage_source(self.source, self.cmake_source, PROFILE)
+            source_patch.stage_source(
+                self.source, self.cmake_source, PROFILE, self.platform
+            )
         if self.backend == "hip":
             self.state["gpuBackend"] = self.backend
             hip.prepare_sdk(self)
@@ -955,18 +958,6 @@ class Build:
             version, visual_studio = windows_vcpkg_toolset(sdk)
             content += f'\nset(VCPKG_PLATFORM_TOOLSET v143)\nset(VCPKG_PLATFORM_TOOLSET_VERSION "{version}")\n'
             content += f'set(VCPKG_VISUAL_STUDIO_PATH "{visual_studio}")\n'
-            if self.source_patch:
-                require(
-                    self.state["dependencyRecipe"].get("openblas")
-                    == vocab_blas.recipe()
-                    and git(vcpkg, "rev-parse", "HEAD:ports/openblas")
-                    == vocab_blas.PORT_TREE
-                    and not git(
-                        vcpkg, "status", "--porcelain", "--", "ports/openblas"
-                    ),
-                    "OpenBLAS port or configuration changed after preflight",
-                )
-                content += vocab_blas.triplet_options()
         elif self.platform == "linux":
             chain = triplets / "host.cmake"
             chain.write_text(linux_chainload_toolchain(vcpkg))
@@ -975,6 +966,18 @@ class Build:
             )
         else:
             content = macos_triplet(content)
+        if self.source_patch and self.platform != "macos":
+            require(
+                self.state["dependencyRecipe"].get("openblas")
+                == vocab_blas.recipe(self.platform)
+                and git(vcpkg, "rev-parse", "HEAD:ports/openblas")
+                == vocab_blas.PORT_TREE
+                and not git(
+                    vcpkg, "status", "--porcelain", "--", "ports/openblas"
+                ),
+                "OpenBLAS port or configuration changed after preflight",
+            )
+            content += vocab_blas.triplet_options(self.platform)
         if self.backend == "cuda":
             content += (
                 "\nset(VCPKG_ENV_PASSTHROUGH CUDA_PATH CUDACXX CUDAHOSTCXX)\n"
@@ -1035,7 +1038,7 @@ class Build:
             status, self.triplet
         )
         self.state["openImageIOPatch"] = oiio_patch_identity(self.platform)
-        if self.source_patch:
+        if self.source_patch and self.platform == "windows":
             self.state["vocabOpenBLAS"] = vocab_blas.probe(
                 self.root / "i" / self.triplet / "bin/openblas.dll"
             )
@@ -1346,7 +1349,17 @@ class Build:
             )
         }
         link_commands = final_link_command(actual, self.platform)
-        if self.source_patch:
+        if self.source_patch and self.platform != "windows":
+            self.state["vocabBuild"] = vocab_unix.check_configuration(
+                self.platform,
+                self.cmake_source,
+                self.source_patch,
+                parsed,
+                compilations,
+                link_commands,
+                oiio_prefix,
+            )
+        elif self.source_patch:
             vocab_blas.check_metadata(
                 self.state, sha256(oiio_prefix / "bin/openblas.dll")
             )

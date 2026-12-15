@@ -15,6 +15,7 @@ from pathlib import Path
 import hip
 import vocab_blas
 import vocab_smoke
+import vocab_unix
 from common import (
     ADAPTER,
     LOCK,
@@ -244,8 +245,14 @@ def inspect_package(root, platform):
             "Wrong COLMAP component provenance",
         )
         if patch := PROFILE.source_patch(platform):
-            with (root / "bin/colmap.exe").open("rb") as stream:
+            exe = root / (
+                "bin/colmap.exe" if platform == "windows" else "bin/colmap"
+            )
+            with exe.open("rb") as stream:
                 vocab_smoke.check_executable(stream, patch)
+            if platform != "windows":
+                vocab_unix.check_metadata(info, sha256(exe))
+        if platform == "windows" and patch:
             blas = [
                 c for c in components["components"] if c["name"] == "openblas"
             ]
@@ -495,7 +502,7 @@ def check_loop_matches(database):
     return len(loops)
 
 
-def local_verify(root, work, platform, external_runtime=None):
+def local_verify(root, work, platform, external_runtime=None, reference=None):
     root = Path(root).resolve()
     work = Path(work).resolve() / UNICODE_WORK_DIR
     work.mkdir(parents=True, exist_ok=True)
@@ -519,14 +526,22 @@ def local_verify(root, work, platform, external_runtime=None):
     calls = []
     loaded = set()
     retriever_modules = set()
+    reference_modules = set()
 
-    def cli(command, *args):
+    def invoke(package, environment, command, *args):
+        log = f"{len(calls):02}-{command}.log"
+        if package != root:
+            log = (
+                "runtime2-index.log"
+                if "--output_index_path" in args
+                else "runtime2-query.log"
+            )
         text, mapped = execute(
-            exe,
+            exe if package == root else package / "bin/colmap",
             [command, *args],
-            root,
-            env,
-            work / f"{len(calls):02}-{command}.log",
+            package,
+            environment,
+            work / log,
             platform,
         )
         if platform == "macos":
@@ -535,11 +550,17 @@ def local_verify(root, work, platform, external_runtime=None):
                 "Runtime loaded a Homebrew library",
             )
             mapped = re.findall(r"dyld\[\d+\]:.*? (/.*)$", text, re.M)
+        if package != root:
+            reference_modules.update(mapped)
+            return text
         if command == "vocab_tree_retriever":
             retriever_modules.update(mapped)
         loaded.update(mapped)
         calls.append(command)
         return text
+
+    def cli(command, *args):
+        return invoke(root, env, command, *args)
 
     text = cli("-h")
     ADAPTER.check_executable_help(text, LOCK, platform)
@@ -690,7 +711,45 @@ def local_verify(root, work, platform, external_runtime=None):
             "verifiedLoopPairs": loop_pairs,
         },
     }
-    if source_patch:
+    if source_patch and platform != "windows":
+        require(reference, "Missing runtime.2 comparison package")
+        reference = Path(reference).resolve()
+        require(reference != root, "Reference must be an independent package")
+        vocab_unix.check_reference(reference, platform)
+        native = {
+            "workers": {},
+            "runtime2Sha256": vocab_unix.RUNTIME2[platform],
+            "executableSha256": sha256(exe),
+        }
+
+        def trial(label):
+            def run_trial(command, *args):
+                indexing = "--output_index_path" in args
+                settings = vocab_unix.trial_environment(env, label, indexing)
+                package = reference if label == "runtime2" else root
+                output = invoke(package, settings, command, *args)
+                if indexing:
+                    vocab_unix.record_trial(label, output, native, platform)
+                else:
+                    require(
+                        "Vocab index workers=" not in output,
+                        "Query used Add scheduler",
+                    )
+                return output
+
+            return run_trial
+
+        report["vocabIndex"] = vocab_smoke.verify_indexes(
+            cli, work, database, vocabulary, native=trial
+        )
+        vocab_unix.check_loaded(reference, platform, reference_modules)
+        native["referenceLoadedFiles"] = sorted(reference_modules)
+        report["checks"].extend([vocab_smoke.CHECK, vocab_unix.CHECK])
+        report["vocabNative"] = native
+        report["loadedFiles"] = sorted(loaded)
+        vocab_unix.check_loaded(root, platform, retriever_modules)
+        vocab_unix.check_report(info, report)
+    elif source_patch:
         report["vocabIndex"] = vocab_smoke.verify_indexes(
             cli, work, database, vocabulary
         )
@@ -816,6 +875,9 @@ def verify(build, root):
     work = build.root / ("verify-" + index)
     require(not work.exists(), "Verification requires a fresh work directory")
     work.mkdir()
+    reference = None
+    if build.platform != "windows" and PROFILE.source_patch(build.platform):
+        reference = vocab_unix.prepare_reference(build, index)
     if build.platform == "linux":
         image = prepare_linux_validation_image(build)
         build.execute(
@@ -833,6 +895,11 @@ def verify(build, root):
                 str(Path(root).resolve()) + ":/package:ro",
                 "-v",
                 str(work) + ":/work",
+                *(
+                    ["-v", str(reference) + ":/runtime2:ro"]
+                    if reference
+                    else []
+                ),
                 image,
                 "python3",
                 "/verify/smoke.py",
@@ -842,6 +909,7 @@ def verify(build, root):
                 "/work",
                 "--platform",
                 "linux",
+                *(["--reference", "/runtime2"] if reference else []),
             ],
             "acceptance-" + index,
         )
@@ -862,6 +930,7 @@ def verify(build, root):
                         work,
                         "--platform",
                         "macos",
+                        *(["--reference", reference] if reference else []),
                     ],
                     "acceptance-" + index,
                 )
@@ -881,6 +950,10 @@ def verify(build, root):
     require(report.get("passed") is True, "CPU runtime acceptance did not pass")
     check_focal_report(report.get("xmpFocalLength", {}))
     vocab_smoke.check_report(report, PROFILE.source_patch(build.platform))
+    if reference:
+        vocab_unix.check_report(
+            read_json(Path(root) / "BUILD-INFO.json"), report
+        )
     if index == "stage":
         info = read_json(Path(root) / "BUILD-INFO.json")
         info["cpuValidation"] = report
@@ -892,8 +965,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--package", required=True)
     parser.add_argument("--work", required=True)
+    parser.add_argument("--reference")
     parser.add_argument(
         "--platform", choices=("windows", "linux", "macos"), required=True
     )
     args = parser.parse_args()
-    local_verify(args.package, args.work, args.platform)
+    local_verify(
+        args.package, args.work, args.platform, reference=args.reference
+    )

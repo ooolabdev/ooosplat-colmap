@@ -1,0 +1,382 @@
+--- a/src/colmap/retrieval/visual_index.cc
++++ b/src/colmap/retrieval/visual_index.cc
+@@ -38,6 +38,34 @@
+ #include "colmap/util/threading.h"
+ 
+ #include <fstream>
++#include <algorithm>
++#include <cstring>
++#include <cstdlib>
++#include <exception>
++#include <sstream>
++#include <thread>
++#include <typeinfo>
++#include <faiss/IndexIVFSpectralHash.h>
++#include <faiss/impl/FaissAssert.h>
++#include <faiss/invlists/InvertedLists.h>
++#include <faiss/utils/utils.h>
++#if !defined(_OPENMP)
++#error "Vocabulary indexing requires OpenMP"
++#elif defined(__APPLE__)
++#include <Accelerate/Accelerate.h>
++#include <mach/mach.h>
++#include <sys/sysctl.h>
++#elif defined(__linux__)
++#include <sched.h>
++extern "C" char* openblas_get_config();
++extern "C" int openblas_get_parallel();
++extern "C" int openblas_get_num_threads();
++// OpenBLAS 0.3.33 interface/gemm.c, LP64 Fortran entry used by FAISS.
++extern "C" void sgemm_(char*, char*, int*, int*, int*, float*, float*, int*,
++                       float*, int*, float*, float*, int*);
++#else
++#error "Unsupported vocabulary indexing platform"
++#endif
+ 
+ #include <Eigen/Core>
+ #include <boost/heap/fibonacci_heap.hpp>
+@@ -53,6 +81,263 @@
+ namespace colmap {
+ namespace retrieval {
+ namespace {
++
++// Only the two serial VisualIndex::Add callers use this budget. Keep the
++// original logical IVF slices even when fewer workers execute those slices.
++struct IndexBudget {
++  int hardware = static_cast<int>(std::thread::hardware_concurrency());
++  int affinity = 0;
++  int quota = 0;
++  int omp_max = std::min(omp_get_max_threads(), omp_get_thread_limit());
++  uint64_t available_mib = 0;
++  bool normal = false;
++
++  int Target() const {
++    const int cpus = std::min({hardware, affinity, quota});
++    const int memory = available_mib > 1024
++                           ? static_cast<int>(std::min<uint64_t>(
++                                 12, (available_mib - 1024) / 256))
++                           : 0;
++    return normal ? std::max(1, std::min({12, omp_max, cpus * 3 / 4, memory}))
++                  : 1;
++  }
++};
++
++#ifdef __APPLE__
++bool SampleBudget(IndexBudget* b) {
++  // Mach affinity tags are hints, not processor masks. Respect the active
++  // CPU count and the caller's OpenMP limits. Count no swap or compression.
++  size_t size = sizeof(b->affinity);
++  int pressure = 0;
++  if (sysctlbyname("hw.activecpu", &b->affinity, &size, nullptr, 0) ||
++      sysctlbyname("kern.memorystatus_vm_pressure_level",
++                   &pressure, &size, nullptr, 0) || pressure != 1) {
++    return false;
++  }
++  b->quota = b->affinity;
++  vm_statistics64_data_t vm{};
++  mach_msg_type_number_t count = HOST_VM_INFO64_COUNT;
++  const auto host = mach_host_self();
++  const auto status = host_statistics64(
++      host, HOST_VM_INFO64, reinterpret_cast<host_info64_t>(&vm), &count);
++  mach_port_deallocate(mach_task_self(), host);
++  if (status != KERN_SUCCESS || count < HOST_VM_INFO64_COUNT) {
++    return false;
++  }
++  b->available_mib = (uint64_t{vm.free_count} + vm.inactive_count) *
++                     vm_page_size / (1024 * 1024);
++  return true;
++}
++
++bool IndexBackend() {
++  // Availability marks both imports weak for the macOS 14 deployment target.
++  if (__builtin_available(macOS 15.0, *)) {
++    if (BLASSetThreading != nullptr && BLASGetThreading != nullptr) {
++      return true;
++    }
++  }
++  LOG(WARNING) << "Retaining upstream Accelerate path on this system: "
++                  "colmap-4.2.1-macos-vocab-index-v1";
++  return false;
++}
++#else
++bool SampleBudget(IndexBudget* b) {
++  cpu_set_t mask;
++  if (sched_getaffinity(0, sizeof(mask), &mask)) return false;
++  b->quota = b->affinity = CPU_COUNT(&mask);
++  std::ifstream mem("/proc/meminfo");
++  std::string line;
++  while (std::getline(mem, line)) {
++    if (line.rfind("MemAvailable:", 0) != 0) continue;
++    std::istringstream info(line.substr(13));
++    uint64_t kib;
++    std::string unit;
++    if (!(info >> kib >> unit) || unit != "kB") return false;
++    b->available_mib = kib / 1024;
++    break;
++  }
++
++  // Walk the unified hierarchy including parent slices. Unknown, hybrid or
++  // inaccessible controllers cannot justify additional automatic workers.
++  std::ifstream groups("/proc/self/cgroup");
++  if (!std::getline(groups, line) || line.rfind("0::/", 0) != 0 ||
++      line.find("..") != std::string::npos || groups.peek() != EOF) {
++    return false;
++  }
++  std::string group = line.substr(3);
++  for (;;) {
++    const std::string root = "/sys/fs/cgroup" + group;
++    std::ifstream cpu(root + "/cpu.max");
++    // A real hierarchy root has no controllers of its own; a namespaced
++    // root (e.g. Docker) may still expose limits for the current process.
++    std::ifstream memory(root + "/memory.max");
++    if (group == "/" && !cpu && !memory) {
++      return static_cast<bool>(std::ifstream(root + "/cgroup.controllers"));
++    }
++    std::string amount;
++    uint64_t period;
++    if (!(cpu >> amount >> period) || !period) return false;
++    if (amount != "max") {
++      uint64_t quota;
++      if (!(std::istringstream(amount) >> quota)) return false;
++      b->quota = std::min<uint64_t>(b->quota, quota / period);
++    }
++    if (!(memory >> amount)) return false;
++    if (amount != "max") {
++      uint64_t limit, used;
++      if (!(std::istringstream(amount) >> limit) ||
++          !(std::ifstream(root + "/memory.current") >> used)) return false;
++      b->available_mib = std::min(
++          b->available_mib, (limit - std::min(used, limit)) / (1024 * 1024));
++    }
++    if (group == "/") break;
++    group.resize(std::max<size_t>(1, group.rfind('/')));
++  }
++  return true;
++}
++
++bool IndexBackend() {
++  // openblas_get_config uses a shared buffer. Read and copy exactly once.
++  const std::string config(openblas_get_config());
++  const std::string tokens = " " + config + " ";
++  THROW_CHECK(config.rfind("OpenBLAS 0.3.33 ", 0) == 0 &&
++              tokens.find(" USE_LOCKING ") != std::string::npos &&
++              tokens.find(" DYNAMIC_ARCH ") != std::string::npos &&
++              tokens.find(" SINGLE_THREADED ") != std::string::npos &&
++              tokens.find(" USE64BITINT ") == std::string::npos &&
++              openblas_get_parallel() == 0 && openblas_get_num_threads() == 1)
++      << "Unexpected OpenBLAS for colmap-4.2.1-linux-vocab-index-v1";
++  // USE_LOCKING protects the pool, but not all lazy initialization. With
++  // NO_WARMUP the first allocation may still be pending. A serial TN SGEMM
++  // larger than the 100^3 small-kernel cutoff takes the workspace path.
++  int n = 128;
++  char t = 'T', normal = 'N';
++  float one = 1.0f, zero = 0.0f;
++  std::vector<float> a(n * n, one), b(n * n, one), c(n * n);
++  sgemm_(&t, &normal, &n, &n, &n, &one, a.data(), &n, b.data(), &n,
++         &zero, c.data(), &n);
++  THROW_CHECK(std::all_of(c.begin(), c.end(),
++                          [n](float x) { return x == n; }));
++  LOG(INFO) << "Vocab index BLAS parallel=0 threads=1 warmup=128 config="
++            << config;
++  return true;
++}
++#endif
++
++int AutoIndexWorkers() {
++  static const int target = [] {
++    IndexBudget b;
++    b.normal = SampleBudget(&b);
++    LOG(INFO) << "Vocab index auto target=" << b.Target()
++              << " hardware=" << b.hardware << " affinity=" << b.affinity
++              << " quota=" << b.quota << " omp_max=" << b.omp_max
++              << " available_mib=" << b.available_mib
++              << " normal=" << static_cast<int>(b.normal);
++    return b.Target();
++  }();
++  return target;
++}
++
++// Same mode-0 decomposition as FAISS 1.14.1 IndexIVF::search. Bind BLAS
++// on the actual worker, keep per-slice stats private and reduce in order.
++// Concurrent calls to IndexIVF::search would race on indexIVF_stats.
++bool SearchIndex(const faiss::IndexIVF& index,
++                 faiss::idx_t rows,
++                 const float* data,
++                 int k,
++                 int threads,
++                 const faiss::IVFSearchParameters& params,
++                 float* distances,
++                 faiss::idx_t* labels) {
++  // Do not bypass virtual search on other IVF implementations (in
++  // particular FastScan cannot accept per-slice stats). Check the locked
++  // IwSh / IxF2 layout before touching OpenMP, BLAS or global statistics.
++  if (omp_in_parallel() || index.parallel_mode != 0 || !params.nprobe ||
++      typeid(index) != typeid(faiss::IndexIVFSpectralHash) ||
++      !index.quantizer || typeid(*index.quantizer) != typeid(faiss::IndexFlatL2) ||
++      index.metric_type != faiss::METRIC_L2 ||
++      index.quantizer->metric_type != faiss::METRIC_L2 ||
++      !index.is_trained || !index.quantizer->is_trained || !index.invlists ||
++      index.d != 128 || index.quantizer->d != index.d ||
++      index.ntotal != 255531 || index.nlist != 1011 ||
++      index.quantizer->ntotal != 1011 ||
++      static_cast<const faiss::IndexIVFSpectralHash&>(index).nbit != 64) {
++    return false;
++  }
++  static const bool supported = IndexBackend();
++  if (!supported) {
++    return false;
++  }
++  const int slices = std::min<faiss::idx_t>(rows, GetEffectiveNumThreads(threads));
++  const int workers = std::min(slices, threads <= 0 ? AutoIndexWorkers() : 64);
++  const size_t probes = std::min(index.nlist, params.nprobe);
++  std::vector<faiss::IndexIVFStats> stats(slices);
++  std::string error;
++  int team = 0;
++  int unsupported = 0;
++  int restore_failed = 0;
++#pragma omp parallel num_threads(workers) reduction(max : team, unsupported, restore_failed)
++  {
++    // Changes to the OpenMP ICVs are local to this implicit task.
++    omp_set_num_threads(1);
++    omp_set_max_active_levels(1);
++    team = omp_get_num_threads();
++    bool ready = true;
++#ifdef __APPLE__
++    BLAS_THREADING prior{};
++    if (__builtin_available(macOS 15.0, *)) {
++      prior = BLASGetThreading();
++      ready = BLASSetThreading(BLAS_THREADING_SINGLE_THREADED) == 0 &&
++              BLASGetThreading() == BLAS_THREADING_SINGLE_THREADED;
++    }
++#endif
++    unsupported = !ready;
++    restore_failed = 0;
++#pragma omp for schedule(static)
++    for (int s = 0; s < slices; ++s) {
++      if (!ready) continue;
++      const auto begin = rows * s / slices;
++      const auto count = rows * (s + 1) / slices - begin;
++      const auto* x = data + begin * index.d;
++      try {
++        auto ids = std::make_unique<faiss::idx_t[]>(count * probes);
++        auto coarse = std::make_unique<float[]>(count * probes);
++        const double start = faiss::getmillisecs();
++        index.quantizer->search(count, x, probes, coarse.get(), ids.get(),
++                                 params.quantizer_params);
++        const double split = faiss::getmillisecs();
++        index.invlists->prefetch_lists(ids.get(), count * probes);
++        index.search_preassigned(count, x, k, ids.get(), coarse.get(),
++                                 distances + begin * k, labels + begin * k,
++                                 false, &params, &stats[s]);
++        stats[s].quantization_time += split - start;
++        stats[s].search_time += faiss::getmillisecs() - start;
++      } catch (const std::exception& e) {
++#pragma omp critical(colmap_ivf_error)
++        { error = e.what(); }
++      }
++    }
++#ifdef __APPLE__
++    if (__builtin_available(macOS 15.0, *)) {
++      restore_failed = BLASGetThreading() != prior &&
++                       (BLASSetThreading(prior) || BLASGetThreading() != prior);
++    }
++#endif
++  }
++  THROW_CHECK(!restore_failed) << "Cannot restore Accelerate worker state";
++  // Match IndexIVF::search: wrap after the barrier, before merging stats.
++  if (!error.empty()) FAISS_THROW_MSG(error.c_str());
++  if (unsupported) {
++    LOG(WARNING) << "Cannot isolate BLAS; using upstream index search";
++    return false;
++  }
++  for (const auto& stat : stats) faiss::indexIVF_stats.add(stat);
++  if (std::getenv("COLMAP_LOG_VOCAB")) {
++    LOG(INFO) << "Vocab index workers=" << team << " slices=" << slices
++              << " rows=" << rows << " blas_threads=1 restored=1";
++  }
++  return true;
++}
+ 
+ std::unique_ptr<faiss::IndexIVF> BuildFaissIndex(
+     const VisualIndex::BuildOptions& options,
+@@ -139,7 +424,8 @@
+     const WordIds word_ids = FindWordIds(descriptors.data,
+                                          options.num_neighbors,
+                                          options.num_checks,
+-                                         options.num_threads);
++                                         options.num_threads,
++                                         /*indexing=*/true);
+ 
+     for (Eigen::Index i = 0; i < descriptors.data.rows(); ++i) {
+       const auto& descriptor = descriptors.data.row(i);
+@@ -618,7 +904,8 @@
+   WordIds FindWordIds(const FeatureDescriptorsFloatData& descriptors,
+                       int num_neighbors,
+                       int num_checks,
+-                      int num_threads) const {
++                      int num_threads,
++                      bool indexing = false) const {
+     THROW_CHECK_EQ(descriptors.cols(), kDescDim);
+     THROW_CHECK_GT(descriptors.rows(), 0);
+     THROW_CHECK_GT(num_neighbors, 0);
+@@ -630,23 +917,50 @@
+     faiss::IVFSearchParameters search_params;
+     search_params.nprobe = num_checks;
+ 
++    auto upstream_search = [&] {
+ #pragma omp parallel num_threads(1)
+-    {
++      {
+ #ifdef _OPENMP
+-      omp_set_num_threads(GetEffectiveNumThreads(num_threads));
++        omp_set_num_threads(GetEffectiveNumThreads(num_threads));
+ #ifdef _MSC_VER
+-      omp_set_nested(1);
++        omp_set_nested(1);
+ #else
+-      omp_set_max_active_levels(1);
++        omp_set_max_active_levels(1);
+ #endif
+ #endif
+ 
+-      index_->search(descriptors.rows(),
+-                     descriptors.data(),
+-                     num_neighbors,
+-                     distances.data(),
+-                     word_ids.data(),
+-                     &search_params);
++        index_->search(descriptors.rows(),
++                       descriptors.data(),
++                       num_neighbors,
++                       distances.data(),
++                       word_ids.data(),
++                       &search_params);
++      }
++    };
++    const bool verify = indexing && std::getenv("COLMAP_VERIFY_VOCAB");
++    faiss::IndexIVFStats before;
++    if (verify) before = faiss::indexIVF_stats;
++    if (indexing && num_checks > 0 &&
++        SearchIndex(*index_, descriptors.rows(), descriptors.data(),
++                    num_neighbors, num_threads, search_params,
++                    distances.data(), word_ids.data())) {
++      if (!verify) return word_ids;
++      // Verification only. Run the original path with identical inputs and
++      // publish its result only after bitwise and distance-count equivalence.
++      const auto expected_ids = word_ids;
++      const auto expected_distances = distances;
++      const auto expected_ndis = faiss::indexIVF_stats.ndis;
++      faiss::indexIVF_stats = before;
++      upstream_search();
++      THROW_CHECK_EQ(expected_ndis, faiss::indexIVF_stats.ndis);
++      THROW_CHECK_EQ(std::memcmp(expected_ids.data(), word_ids.data(),
++                                 word_ids.size() * sizeof(int64_t)), 0);
++      THROW_CHECK_EQ(std::memcmp(expected_distances.data(), distances.data(),
++                                 distances.size() * sizeof(float)), 0);
++      LOG(INFO) << "Vocab reference exact rows=" << descriptors.rows()
++                << " ndis=" << expected_ndis - before.ndis;
++    } else {
++      upstream_search();
+     }
+ 
+     return word_ids;

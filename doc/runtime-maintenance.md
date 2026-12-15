@@ -25,9 +25,10 @@ scripts/runtime/
   patches/colmap-4.2.1-windows-vocab-index-v2.patch
   patches/colmap-4.2.1-windows-vocab-index-v3.patch
   patches/colmap-4.2.1-windows-vocab-index-v4.patch
+  patches/colmap-4.2.1-unix-vocab-index-v1.patch
   patches/openimageio-3.1.14.0-xmp-rational.patch
   runtime.py / source_patch.py / bundle.py / smoke.py
-  vocab_smoke.py / vocab_blas.py
+  vocab_smoke.py / vocab_blas.py / vocab_unix.py
   release.py / hip.py / hip_smoke.py
 ```
 
@@ -108,18 +109,19 @@ port-version 校验。补丁版本变化或不适用时构建失败，不自动�
 AMD HIP 支持直接使用官方开发提交中的现有实现，独立工具链、适配器和发布身份均保存在 `main`。
 不把 HIP 修改混进稳定版的源码、依赖缓存或 Release 标签。详见 [AMD 实验版](runtime-amd-experimental.md)。
 
-## Windows 词汇树建库候选
+## 三平台词汇树建库候选
 
-`4.2.1-runtime.3` 仅供显式构建。手动构建可选该配置和 `windows`。本地在干净的脚本
+`4.2.1-runtime.3` 仅供显式构建。准备发布时在 **COLMAP runtime build** 选择该配置和
+`platform=all`。本地在干净的脚本
 检出中设置 PowerShell 环境变量 `$env:COLMAP_RUNTIME_PROFILE = '4.2.1-runtime.3'`，
 随后按分发说明逐阶段执行 `runtime.py`，各阶段指定同一全新短目录，如
 `--platform windows --root E:/c3`。默认配置和发布工作流仍使用 `4.2.1-runtime.2`。
 
-该候选用独立的 `sourcePatchId` 选择 `colmap-4.2.1-windows-vocab-index-v4`。
+Windows 用独立的 `sourcePatchId` 选择 `colmap-4.2.1-windows-vocab-index-v4`。
 旧补丁与摘要仅供复核，构建配置拒绝回退。v1 并发调用未保护的单线程 OpenBLAS 时曾产生
 不同的词 ID。v2 增加工作区保护。v3 增加自动线程预算后，239 行和 320 行样本的
 FAISS 距离计算次数分别偏移 +276 和 −173。v4 在这些边界保留上游的切片方式。
-Windows 构建保留 `s` 中的干净上游检出，从提交
+三个平台均保留 `s` 中的干净上游检出，从提交
 `bd1fcf654d2dd8fefa1466999c190a246f83f4b9` 导出原始文件到独立目录 `a`。
 只允许对 `src/colmap/retrieval/visual_index.cc` 精确应用登记的差异。脚本校验补丁、
 原文件和结果文件的 SHA-256，并对全树的「相对 POSIX 路径到文件 SHA-256」规范 JSON
@@ -127,11 +129,15 @@ Windows 构建保留 `s` 中的干净上游检出，从提交
 校验此文件时统一为 LF。Ninja 实际编译命令还须使用隔离源码和 OpenMP。
 状态、构建信息、COLMAP 组件和归档清单均记录 `sourcePatch`。Windows 验收还会检查
 `colmap.exe` 中 OpenBLAS 诊断字符串携带的补丁 ID，避免混入未打补丁的旧程序。
-该候选的 Linux 和 macOS 包记录 `null`。既有配置的有效锁和 OpenImageIO 依赖配方保持不变。
+Linux 和 macOS 通过 `unixSourcePatchIds` 各自锁定平台 ID，共用一份 Unix 源码差异。
+两个二进制各自携带本平台 ID。旧的 Windows 单平台候选与新配置的哈希不同。
+既有正式版和 HIP 配置的有效锁、OpenImageIO 依赖配方保持不变。
 
 配对器的 `IndexImages` 和 `vocab_tree_retriever` 共用 `VisualIndex::Add`。
 仅在建库时让 FAISS 在顶层并行搜索一张图的描述子。数据库读取、特征筛选、
 倒排索引写入、训练和查询沿用上游实现。
+
+### Windows x64
 
 默认 `-1` 在进程首次实际建库的非空图像上采样一次。可用逻辑核数取硬件并发数与
 `GetProcessAffinityMask` 置位数中的较小值，使用其 3/4 并向下取整。
@@ -150,7 +156,7 @@ Windows 构建保留 `s` 中的干净上游检出，从提交
 OpenBLAS 时，用真实描述子在切换点两侧对照同参数上游，核对词 ID、距离比特、
 `ndis` 和索引字节。核实并行度应在运行中采样，末尾小帧可能使工作线程提前退出。
 
-仅 Windows 候选的 `x64-windows-release` triplet 在 `PORT=openblas` 时向
+Windows 候选的 `x64-windows-release` triplet 在 `PORT=openblas` 时向
 `VCPKG_CMAKE_CONFIGURE_OPTIONS` 追加编译选项。OpenBLAS 0.3.33 固定使用
 `TARGET=GENERIC`，关闭内部并行与动态架构选择。启用 `USE_LOCKING=ON`
 让 OpenBLAS 在分配和释放工作区时加锁，矩阵乘法仍可并发执行。`USE_THREAD=OFF`
@@ -172,6 +178,66 @@ Windows 候选的安装目录和解压包都要通过 CPU 验收。顺序匹配�
 `bin/openblas.dll`，将 DLL 摘要及实测属性记入 `vocabOpenBLAS`。发布校验要求
 归档内 DLL、构建信息和两份验收记录一致。离线单测不运行引擎，
 也不证明性能变化。完整构建和真实数据基准须另行验证。
+
+### Linux x64 与 macOS arm64
+
+Unix 新路径仅接受随包词树的 FAISS `IndexIVFSpectralHash` 和 `IndexFlatL2` 精确类型组合。
+词树记录为 `IwSh`、`IxF2`，128 维、64 位、255531 个词、1011 个粗聚类中心。
+其他索引类型、非正探测数和非默认并行模式继续走上游虚函数。
+FAISS 1.14.1 按原始有效线程参数与特征行数的较小值划分逻辑切片。
+补丁按同一公式计算每片起止行，沿用量化器、预取和 `search_preassigned`。
+每片分别记录统计，退出并行区后按序合并，避免多个 `IndexIVF::search` 并发修改全局统计。
+实际工作线程数可以小于切片数，因而 19/20 行的计算路径不随预算变化。
+每个工作线程限制内部 OpenMP 并行。已在活动并行区时保留上游路径。
+分片异常在并行区退出并恢复线程设置后按 FAISS 语义包装，再向上抛出，失败时不合并部分统计。
+显式正数保留原逻辑切片，工作线程最多 64。更换 FAISS 前需复核
+`IndexIVF.cpp` 的锁定摘要、切片、预取、参数和统计接口。
+
+与 `GetEffectiveNumThreads` 一致，非正线程参数进入自动模式，首次在适用的非空 Add 上采样。
+计算可用 CPU 的 3/4，取整后与 OpenMP 限制、
+12 和内存预算取小，最少使用 1 个线程。预留 1 GiB 后每 256 MiB 分配一个线程。
+首张小图只限制该次执行。采样不可靠时退到 1 个线程。
+
+- Linux 结合硬件线程数、`sched_getaffinity`、cgroup v2 当前组及父组的
+  `cpu.max`、`memory.max` 和 `memory.current`，并以主机 `MemAvailable` 为上界。
+  未识别的层级保守处理。保留 `libgomp` 和静态 OpenBLAS 0.3.33 动态架构分派。
+  仅对 `openblas` 设置 `USE_LOCKING=ON`、`USE_THREAD=OFF`、`NUM_THREADS=64`
+  和 `NUM_PARALLEL=1` 等选项。工作区容量单独核实。GNU nm 须在静态库分配器所在对象
+  和最终程序中检出 8192 字节的 `memory` 表。该版本 Linux x64 每槽 64 字节，共 128 槽。
+  首次适用的 Add 串行检查线程模式并执行一次 128×128×128 的 TN SGEMM，避开
+  小矩阵内核并完成工作区初始化。只有结果通过后才允许进入并行区。
+- macOS 结合 `hw.activecpu`、OpenMP 限制、系统内存压力和可用及非活跃物理页。
+  保留本地构建的 `libomp` 与系统 Accelerate。macOS 15 起，按 Apple 的
+  [线程级 BLAS 设置](https://developer.apple.com/documentation/accelerate/blassetthreading%28_%3A%29)
+  在每个建库线程临时设定单线程，退出前检查恢复结果。系统不支持时沿用上游路径。
+  macOS 14 仍为部署下限，要求两个线程 API 均为弱导入，`sgemm_` 指向 Accelerate。
+  macOS 15 上的测试无法证明 14 上的启动和运行结果。
+
+Unix 两个平台的依赖与编译缓存都包含候选身份，不能恢复此前未加补丁的缓存。
+`BUILD-INFO.json` 的 `vocabBuild` 包含平台、FAISS 版本、OpenMP 与 BLAS 类型、
+编译与链接命令摘要、依赖摘要和最终可执行文件摘要。验收同时核对实际加载位置。
+
+### Unix 同机对照
+
+安装包和重新解压的归档都要执行以下对照。仅使用现有 CPU 验收生成的六张图、
+相同的特征数据库和随包词树，不使用用户数据。首次验收从官方
+[runtime.2](https://github.com/ooolabdev/ooosplat-colmap/releases/tag/colmap-4.2.1-runtime.2)
+下载本平台的旧包。URL 和 SHA-256 固定在 `vocab_unix.py`，校验归档后才解压，
+并核对内部清单、提交和词树。旧包位于独立目录，Linux 隔离容器只读挂载它。
+
+| `vocabIndex` 键 | 建库条件 |
+|---|---|
+| `1`、`2` | 分别执行候选的单线程和双线程建库，逐帧核对实际队伍 |
+| `-1` | 省略 CLI 参数，移除验收环境的固定线程限制，复算自动预算，并在同一进程对照原路径 |
+| `reference` | 双线程、同一运行库，执行候选后复跑相同参数的上游路径 |
+| `runtime2` | 同机运行已发布的旧包，单线程建库，独立保留旧包的建库与查询日志 |
+
+同库对照必须逐行匹配词 ID、浮点距离比特和每帧 `ndis`。额外以 39 条真实描述子
+覆盖双线程的 19/20 行边界。512 和 39 均为验收样本上限，应用的描述子预算保持不变。
+五份索引用单线程重新加载和定向查询。每个平台内的 `indexSha256` 和
+`candidatesSha256` 均须一致。两次验收都要记录 `vocab-native-parity` 和
+`vocabNative`，缺少真实双线程、旧包、符号或加载证据时禁止交付。
+各平台独立比较，不跨平台比较二进制索引，也不从这些小样本推算性能。
 
 ## 复现、验证与发布
 

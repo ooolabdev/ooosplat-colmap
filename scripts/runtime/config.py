@@ -139,14 +139,38 @@ def resolve_source_patch(root, profile_id, profile, catalog):
     # Never silently downgrade this candidate to an unpatched build, or
     # activate the source change for an existing stable or HIP profile.
     if profile_id != "4.2.1-runtime.3":
-        require("sourcePatchId" not in profile, "Unexpected source patch")
+        require(
+            not {"sourcePatchId", "unixSourcePatchIds"} & profile.keys(),
+            "Unexpected source patch",
+        )
         return {}
     patch_id = identifier(profile.get("sourcePatchId"))
     require(
         patch_id == "colmap-4.2.1-windows-vocab-index-v4",
         "The Windows candidate requires the guarded vocabulary index patch",
     )
+    unix = profile.get("unixSourcePatchIds")
+    require(
+        unix
+        == {p: f"colmap-4.2.1-{p}-vocab-index-v1" for p in ("linux", "macos")},
+        "Missing or incompatible Unix vocabulary index patch",
+    )
+    return {
+        "sourcePatch": source_edit(root, profile, catalog, "windows", patch_id),
+        "unixSourcePatches": {
+            p: source_edit(root, profile, catalog, p, name)
+            for p, name in unix.items()
+        },
+    }
+
+
+def source_edit(root, profile, catalog, platform, patch_id):
     patch = catalog.get(patch_id)
+    filename = (
+        patch_id
+        if platform == "windows"
+        else "colmap-4.2.1-unix-vocab-index-v1"
+    )
     hashes = {
         "patchSha256",
         "beforeSha256",
@@ -157,8 +181,8 @@ def resolve_source_patch(root, profile_id, profile, catalog):
     expected = {
         "target": "colmap/source",
         "upstreamCommit": profile["upstreamCommit"],
-        "platforms": ["windows"],
-        "patch": f"patches/{patch_id}.patch",
+        "platforms": [platform],
+        "patch": f"patches/{filename}.patch",
         "file": "src/colmap/retrieval/visual_index.cc",
         "requiredChecks": ["vocab-index-parity"],
     }
@@ -172,7 +196,7 @@ def resolve_source_patch(root, profile_id, profile, catalog):
     for key in hashes:
         hash_value(patch[key], 64, key)
     checked_patch_path(root, patch["patch"], patch["patchSha256"])
-    return {"sourcePatch": {"id": patch_id, **patch}}
+    return {"id": patch_id, **patch}
 
 
 @dataclass(frozen=True)
@@ -221,6 +245,8 @@ class RuntimeProfile:
         return canonical_bytes(self.snapshot())
 
     def source_patch(self, platform):
+        if platform in ("linux", "macos"):
+            return self.lock.get("unixSourcePatches", {}).get(platform)
         patch = self.lock.get("sourcePatch")
         return patch if patch and platform in patch["platforms"] else None
 
@@ -246,10 +272,13 @@ class RuntimeProfile:
             "openImageIOPort": self.openimageio_port,
             "openImageIOPatch": self.lock["openImageIOPatch"]["vcpkg"],
         }
-        if self.source_patch(platform):
-            from vocab_blas import recipe
+        if edit := self.source_patch(platform):
+            if platform != "macos":
+                from vocab_blas import recipe
 
-            identity["openblas"] = recipe()
+                identity["openblas"] = recipe(platform)
+            if platform != "windows":
+                identity["vocabIndex"] = edit["id"]
         return identity
 
     def check_identity(self, record):
@@ -339,7 +368,13 @@ def load_profile(root=HERE, profile_id=None):
             "openImageIOPort",
             "patchIds",
         },
-        {"channel", "gpuBackend", "platforms", "sourcePatchId"},
+        {
+            "channel",
+            "gpuBackend",
+            "platforms",
+            "sourcePatchId",
+            "unixSourcePatchIds",
+        },
     )
     version = profile["colmapVersion"]
     revision = profile["runtimeRevision"]
