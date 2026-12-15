@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import smoke
 import vocab_smoke
 import vocab_unix
 from common import HERE
@@ -19,6 +20,69 @@ CONFIG = "OpenBLAS 0.3.33 DYNAMIC_ARCH NO_AFFINITY USE_LOCKING Haswell SINGLE_TH
 
 
 class UnixTests(unittest.TestCase):
+    def test_local_verify_keeps_runtime2_path_separate_from_rgb_keypoints(self):
+        profile = load_profile(profile_id="4.2.1-runtime.3")
+
+        def execute(exe, args, package, env, log, platform):
+            if args[0] == "feature_extractor":
+                args[args.index("--database_path") + 1].touch()
+            elif args[0] == "mapper":
+                (args[args.index("--output_path") + 1] / "0").mkdir()
+            return "Points\ndyld[1]: loaded /lib/test.dylib\n", ["/lib/test.so"]
+
+        with (
+            tempfile.TemporaryDirectory() as temp,
+            patch.object(smoke, "PROFILE", profile),
+            patch.object(
+                smoke, "inspect_package", return_value={"gpuValidation": {}}
+            ),
+            patch.object(smoke, "execute", execute),
+            patch.object(smoke, "verify_focal"),
+            patch.object(smoke, "ADAPTER") as adapter,
+            patch.object(
+                vocab_unix, "check_reference", wraps=vocab_unix.check_reference
+            ) as check_reference,
+        ):
+            root = Path(temp).resolve()
+            reference = root / "runtime.2"
+            reference.mkdir()
+            adapter.read_verified_pairs.return_value = ([1, 2, 3], [(1, 3)])
+            adapter.verified_geometry_count.return_value = 1
+            points = [(120, 10), (420, 20)]
+
+            def keypoints(database, image):
+                if database.name == "masked.db":
+                    return points[1:]
+                if image == "view0.png" and mismatch:
+                    return [(121, 10), (420, 20)]
+                return points
+
+            adapter.read_keypoints.side_effect = keypoints
+            for platform in ("linux", "macos"):
+                for mismatch in (False, True):
+                    with self.subTest(platform=platform, mismatch=mismatch):
+                        check_reference.reset_mock()
+                        # A matching RGB control reaches the real package gate.
+                        # The deliberately empty reference must fail there.
+                        error = (
+                            "RGBA decoding"
+                            if mismatch
+                            else "Missing SHA256SUMS"
+                        )
+                        with self.assertRaisesRegex(RuntimeError, error):
+                            smoke.local_verify(
+                                root / "runtime.3",
+                                root / f"{platform}-{mismatch}",
+                                platform,
+                                reference=str(reference),
+                            )
+                        if mismatch:
+                            check_reference.assert_not_called()
+                        else:
+                            check_reference.assert_called_once_with(
+                                reference, platform
+                            )
+
     def test_budget_caps_and_failure(self):
         base = dict(
             hardware=32,

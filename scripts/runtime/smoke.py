@@ -579,12 +579,11 @@ def local_verify(root, work, platform, external_runtime=None, reference=None):
         images_dir,
         *common,
     )
-    for name in ("jpeg.jpg", "rgba.png", "view0.png"):
-        keypoints(database, name)
-    rgba = keypoints(database, "rgba.png")
-    reference = keypoints(database, "view0.png")
+    keypoints(database, "jpeg.jpg")
+    rgba_points = keypoints(database, "rgba.png")
+    rgb_points = keypoints(database, "view0.png")
     require(
-        rgba == reference,
+        rgba_points == rgb_points,
         "RGBA decoding changed RGB values / implicitly applied alpha",
     )
     only = work / "rgba-only"
@@ -601,7 +600,7 @@ def local_verify(root, work, platform, external_runtime=None, reference=None):
         *common,
     )
     masked = keypoints(masked_db, "rgba.png")
-    check_mask(rgba, masked)
+    check_mask(rgba_points, masked)
     # Start from unmatched features. Adjacent-only matching cannot satisfy this
     # check; at least one non-adjacent verified pair must come from retrieval.
     loop_database = work / "offline loops.db"
