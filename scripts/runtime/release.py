@@ -12,6 +12,7 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
+import build_route
 import hip
 import vocab_blas
 import vocab_smoke
@@ -347,6 +348,81 @@ def assert_new_release(repo, tag):
     )
 
 
+def check_automatic_attempt(repo, build, attempt_path):
+    require(
+        repo == build_route.REPOSITORY
+        and build.get("head_branch") == "main"
+        and build.get("path")
+        in (
+            build_route.WORKFLOW,
+            build_route.WORKFLOW + "@main",
+            build_route.WORKFLOW + "@" + build_route.MAIN_REF,
+        )
+        and PROFILE.id == build_route.AUTO_PROFILE
+        and set(PROFILE.platforms) == set(PLATFORMS),
+        "Only the automatic three-platform main build is eligible",
+    )
+    # A successful push alone does not prove the selected matrix. Ask for
+    # this attempt, never the run's latest jobs or a union of its attempts.
+    expected = {"select"} | {
+        build_route.job_name(
+            platform,
+            PROFILE.id,
+            build_route.AUTO_SELECTION,
+            build_route.AUTO_ORIGIN,
+        )
+        for platform in PROFILE.platforms
+    }
+    response = api(repo, attempt_path + "/jobs?per_page=100")
+    jobs = response.get("jobs")
+    require(
+        isinstance(jobs, list)
+        and len(jobs) == response.get("total_count") == len(expected)
+        and {job.get("name") for job in jobs} == expected,
+        "Missing, mixed or unexpected automatic build jobs",
+    )
+    for job in jobs:
+        require(
+            job.get("run_id") == build["id"]
+            and job.get("run_attempt") == build["run_attempt"]
+            and job.get("head_branch") == "main"
+            and job.get("head_sha") == build["head_sha"]
+            and job.get("status") == "completed"
+            and job.get("conclusion") == "success",
+            "Automatic build jobs must succeed on the same run, attempt and commit",
+        )
+
+
+def source_build(repo, run_id, attempt):
+    attempt_path = f"actions/runs/{run_id}/attempts/{attempt}"
+    build = api(repo, attempt_path)
+    require(
+        build.get("event") in ("workflow_dispatch", "push")
+        and build.get("id") == run_id
+        and build.get("run_attempt") == attempt
+        and build.get("status") == "completed"
+        and build.get("conclusion") == "success"
+        and re.fullmatch(r"[0-9a-f]{40}", build.get("head_sha") or ""),
+        "Expected the requested successful runtime build attempt",
+    )
+    require(
+        (build.get("repository") or {}).get("full_name") == repo
+        and (build.get("head_repository") or {}).get("full_name") == repo,
+        "Source run belongs to another repository",
+    )
+    workflow_id = build.get("workflow_id")
+    require(type(workflow_id) is int and workflow_id > 0, "Invalid workflow ID")
+    workflow = api(repo, f"actions/workflows/{workflow_id}")
+    require(
+        workflow.get("id") == workflow_id
+        and workflow.get("path") == build_route.WORKFLOW,
+        "Unexpected source build workflow",
+    )
+    if build["event"] == "push":
+        check_automatic_attempt(repo, build, attempt_path)
+    return build
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run-id", type=int, required=True)
@@ -363,7 +439,7 @@ def main():
         help="Explicitly create a new tag and Release",
     )
     args = parser.parse_args()
-    repo = os.environ.get("GITHUB_REPOSITORY", "ooolabdev/ooosplat-colmap")
+    repo = os.environ.get("GITHUB_REPOSITORY", build_route.REPOSITORY)
     require(
         re.fullmatch(r"ooolabdev/[A-Za-z0-9_.-]+", repo),
         "Unexpected target repository",
@@ -373,22 +449,7 @@ def main():
         args.revision == LOCK["runtimeRevision"],
         "Revision must match the selected profile",
     )
-    build = api(repo, f"actions/runs/{args.run_id}/attempts/{args.attempt}")
-    require(
-        build["event"] == "workflow_dispatch"
-        and build["conclusion"] == "success",
-        "Source build must be a successful manually dispatched run",
-    )
-    workflow = api(repo, "actions/workflows/" + str(build["workflow_id"]))
-    require(
-        workflow["path"] == ".github/workflows/runtime-build.yml",
-        "Unexpected source build workflow",
-    )
-    require(
-        build["repository"]["full_name"] == repo
-        and build["head_repository"]["full_name"] == repo,
-        "Source run belongs to another repository",
-    )
+    build = source_build(repo, args.run_id, args.attempt)
     directory = Path(args.directory).resolve()
     require(
         not directory.exists(), "Release validation directory must be fresh"

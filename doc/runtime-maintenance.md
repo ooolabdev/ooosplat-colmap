@@ -3,13 +3,32 @@
 
 本仓库维护 COLMAP 的构建、验收和分发，不把 fork HEAD 作为算法源码。
 官方源码在构建时按发布配置指定的 Git commit 独立检出并校验；现有上游源码树
-和历史提交保留原样。普通 push 仅运行轻量脚本检查，完整构建和 Release 保持手动触发。
+和历史提交保留原样。
+
+## 构建与发布入口
+
+当 `ooolabdev/ooosplat-colmap` 的 `main` 收到涉及运行包构建的推送时，
+[COLMAP runtime build](../.github/workflows/runtime-build.yml) 自动构建
+`4.2.1-runtime.3` 的 Windows、Linux 和 macOS 包。触发范围包括构建工作流、
+运行包脚本、配置、补丁和验证环境，具体以工作流的 `paths` 为准。
+仅改文档、单测、发布脚本或发布工作流不触发三平台构建。普通 PR 和功能分支推送
+仍可运行轻量检查。仓库中的上游源码副本不是构建输入。
+
+手动入口保留配置和平台选择，默认 `4.2.1-runtime.2`、`all`。
+自动入口不读取手动参数；调整自动版本时须同步更新 `build_route.py` 和路由测试。
+构建工作流只有读取仓库的权限，不创建标签或 Release。
+
+[COLMAP runtime release](../.github/workflows/runtime-release.yml) 仍单独手动触发。
+先选择对应配置并保持 `publish=false` 验证。自动构建须来自本仓 `main`，
+且指定尝试中的 `select` 和三个平台构建任务全部成功，提交、运行编号和尝试编号一致。
+部分重跑不能拼接上一轮产物；需要重试时重跑全部任务。原有手动构建仍按所选配置
+核验完整归档。获得独立发布批准后才可选择 `publish=true`。
 
 ## 配置组织
 
 ```text
 scripts/runtime/
-  config.py
+  config.py / build_route.py
   config/
     active-profile.json
     profiles/4.2.1-runtime.2.json
@@ -82,7 +101,8 @@ python -c "import sys,json; sys.path.insert(0,'scripts/runtime'); from config im
    适配器负责版本/CMake 检查、CLI 参数、SQLite 相机/特征/匹配读取及 pair ID 解码。
    回归测试的期望数值、蒙版和闭环验收标准保持独立，不能为通过升级而任意降低。
 5. 按下一节核对依赖补丁，把候选配置加入构建与发布工作流的 `profile` 选项，
-   运行 Ruff 和脚本单元测试。随后手动选择候选 `profile` 与 `platform=all`。
+   运行 Ruff 和脚本单元测试。核对自动构建选中的版本；其他候选可手动指定
+   `profile` 与 `platform=all`。
    正式版须三平台实际编译、打包和重新解压验收成功；实验版须其声明的全部平台通过。
    只有完成稳定版本升级验收后才同步 `active-profile.json` 和两个工作流默认值。
 

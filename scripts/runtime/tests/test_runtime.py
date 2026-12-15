@@ -1443,12 +1443,11 @@ class WorkflowAndFixtureTests(unittest.TestCase):
             )
         )
 
-    def test_only_manual_full_builds_and_default_disabled_publication(self):
+    def test_manual_legacy_builds_and_default_disabled_publication(self):
         import yaml
 
         workflows = HERE.parents[1] / ".github/workflows"
         for path in list(workflows.glob("build-*.yml")) + [
-            workflows / "runtime-build.yml",
             workflows / "runtime-release.yml",
         ]:
             data = yaml.load(path.read_text(), Loader=yaml.BaseLoader)

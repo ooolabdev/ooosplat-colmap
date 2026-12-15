@@ -1,6 +1,26 @@
 # SPDX-License-Identifier: BSD-3-Clause
 name: COLMAP runtime build
 on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/runtime-build.yml'
+      - 'scripts/runtime/*.py'
+      - '!scripts/runtime/release.py'
+      - '!scripts/runtime/test_*.py'
+      - 'scripts/runtime/compat/*.py'
+      - 'scripts/runtime/cmake/*.cmake'
+      - 'scripts/runtime/config/*.json'
+      - 'scripts/runtime/config/*/*.json'
+      - 'scripts/runtime/config/resources/*.docx'
+      - 'scripts/runtime/config/resources/.gitattributes'
+      - 'scripts/runtime/patches/*.patch'
+      - 'scripts/runtime/patches/series.json'
+      - 'scripts/runtime/patches/.gitattributes'
+      - 'scripts/runtime/setup-windows.ps1'
+      - 'scripts/runtime/validation.Dockerfile'
+      - 'scripts/runtime/VALIDATION-LICENSE.txt'
+      - 'scripts/runtime/windows-utf8.manifest'
   workflow_dispatch:
     inputs:
       profile:
@@ -15,13 +35,17 @@ on:
         default: all
 permissions:
   contents: read
-concurrency:
-  group: runtime-build-${{ github.ref }}-${{ inputs.profile }}-${{ inputs.platform }}
-  cancel-in-progress: false
 jobs:
   select:
+    name: select
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' && github.repository == 'ooolabdev/ooosplat-colmap' &&
+       github.ref == 'refs/heads/main' && !github.event.deleted)
     runs-on: ubuntu-22.04
     outputs:
+      profile: ${{ steps.select.outputs.profile }}
+      selection: ${{ steps.select.outputs.selection }}
       matrix: ${{ steps.select.outputs.matrix }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -31,22 +55,15 @@ jobs:
         with:
           python-version: '3.12'
       - id: select
-        env:
-          PLATFORM: ${{ inputs.platform }}
-          COLMAP_RUNTIME_PROFILE: ${{ inputs.profile }}
-        run: |
-          python3 - <<'PY'
-          import json, os, sys
-          sys.path.insert(0, 'scripts/runtime')
-          from config import load_profile, build_matrix
-          profile = load_profile(profile_id=os.environ['COLMAP_RUNTIME_PROFILE'])
-          with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
-              f.write('matrix='+json.dumps(build_matrix(profile, os.environ['PLATFORM']))+'\n')
-          PY
+        run: python3 scripts/runtime/build_route.py
   build:
-    name: Runtime (${{ matrix.platform }}, ${{ inputs.profile }})
+    name: ${{ matrix.job_name }}
     needs: select
+    if: needs.select.result == 'success'
     runs-on: ${{ matrix.runner }}
+    concurrency:
+      group: runtime-build-${{ github.ref }}-${{ needs.select.outputs.profile }}-${{ needs.select.outputs.selection }}-${{ matrix.platform }}
+      cancel-in-progress: false
     timeout-minutes: 360
     strategy:
       fail-fast: false
@@ -57,7 +74,7 @@ jobs:
     env:
       PYTHONUTF8: '1'
       PLATFORM: ${{ matrix.platform }}
-      COLMAP_RUNTIME_PROFILE: ${{ inputs.profile }}
+      COLMAP_RUNTIME_PROFILE: ${{ needs.select.outputs.profile }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -139,7 +156,7 @@ jobs:
         if: always() && steps.prepare.outputs.root != ''
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: diagnostics-${{ inputs.profile }}-${{ matrix.platform }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: diagnostics-${{ needs.select.outputs.profile }}-${{ matrix.platform }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             ${{ steps.prepare.outputs.root }}/logs
             ${{ steps.prepare.outputs.root }}/state.json
